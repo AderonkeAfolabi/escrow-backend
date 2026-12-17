@@ -40,12 +40,61 @@ pub struct BountyReconciliation {
 /// Reconcile bounty state from the contract.
 /// This reads get_bounty(id) for each non-terminal bounty and updates the database.
 pub async fn reconcile_bounties(
-    _db: &Db,
-    _chain: &dyn ChainReader,
-    _dry_run: bool,
+    db: &Db,
+    chain: &dyn ChainReader,
+    dry_run: bool,
 ) -> Result<Vec<BountyReconciliation>, Box<dyn std::error::Error>> {
-    // TODO: Implement when Db.get_non_terminal_bounties and Db.update_bounty_from_chain are available
-    Ok(vec![])
+    let bounties = escrow_db::bounties::get_non_terminal(&db.pool).await?;
+    let mut reconciliations = Vec::new();
+
+    for bounty in bounties {
+        let chain_bounty = chain.get_bounty(bounty.id as u64).await?;
+
+        let mut changes = Vec::new();
+        let before_status = bounty.status.clone();
+        let mut after_status = before_status.clone();
+
+        let db_amount: i128 = bounty.amount.parse().unwrap_or(0);
+        if chain_bounty.amount != db_amount {
+            changes.push(format!("amount: {} -> {}", db_amount, chain_bounty.amount));
+        }
+
+        if chain_bounty.deadline != bounty.deadline.timestamp() as u64 {
+            changes.push(format!("deadline: {} -> {}", bounty.deadline.timestamp(), chain_bounty.deadline));
+        }
+
+        let chain_status = chain_bounty.status.as_str();
+
+        if chain_status != bounty.status {
+            changes.push(format!("status: {} -> {}", bounty.status, chain_status));
+            after_status = chain_status.to_string();
+        }
+
+        if !changes.is_empty() {
+            if !dry_run {
+                escrow_db::bounties::update_from_chain(
+                    &db.pool,
+                    bounty.id,
+                    chain_status,
+                    if chain_bounty.amount != db_amount { Some(chain_bounty.amount) } else { None },
+                    if chain_bounty.deadline != bounty.deadline.timestamp() as u64 {
+                        DateTime::from_timestamp(chain_bounty.deadline as i64, 0)
+                    } else {
+                        None
+                    },
+                ).await?;
+            }
+
+            reconciliations.push(BountyReconciliation {
+                bounty_id: bounty.id,
+                before_status,
+                after_status,
+                changes,
+            });
+        }
+    }
+
+    Ok(reconciliations)
 }
 
 /// Record a reconciliation audit entry

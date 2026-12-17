@@ -202,6 +202,67 @@ pub async fn lock_card(conn: &mut PgConnection, id: i64) -> Result<(), sqlx::Err
     sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(id).execute(conn).await.map(|_| ())
 }
 
+/// Get all non-terminal bounties (OPEN or DISPUTED).
+pub async fn get_non_terminal<'e>(ex: impl PgExecutor<'e>) -> Result<Vec<Bounty>, sqlx::Error> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {BOUNTY_COLS} FROM bounties WHERE status IN ('OPEN','DISPUTED') ORDER BY id"))).fetch_all(ex).await
+}
+
+/// Get bounty totals for a token: (funded, released, fees, refunded, held).
+pub async fn get_totals_for_token<'e>(
+    ex: impl PgExecutor<'e>,
+    token: &str,
+) -> Result<(i128, i128, i128, i128, i128), sqlx::Error> {
+    let row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT
+            COALESCE(SUM(CASE WHEN status IN ('OPEN','DISPUTED','RELEASED') THEN amount::numeric::int8 ELSE 0 END), 0) as funded,
+            COALESCE(SUM(CASE WHEN status = 'RELEASED' THEN amount::numeric::int8 ELSE 0 END), 0) as released,
+            COALESCE(SUM(CASE WHEN status = 'RELEASED' THEN (amount * fee_bps / 10000)::numeric::int8 ELSE 0 END), 0) as fees,
+            COALESCE(SUM(CASE WHEN status = 'REFUNDED' THEN amount::numeric::int8 ELSE 0 END), 0) as refunded,
+            COALESCE(SUM(CASE WHEN status IN ('OPEN','DISPUTED') THEN amount::numeric::int8 ELSE 0 END), 0) as held
+         FROM bounties WHERE token = $1"
+    )
+    .bind(token)
+    .fetch_one(ex)
+    .await?;
+
+    Ok((
+        row.0.unwrap_or(0) as i128,
+        row.1.unwrap_or(0) as i128,
+        row.2.unwrap_or(0) as i128,
+        row.3.unwrap_or(0) as i128,
+        row.4.unwrap_or(0) as i128,
+    ))
+}
+
+/// Update a bounty's status and amount based on chain state.
+pub async fn update_from_chain<'e>(
+    ex: impl PgExecutor<'e>,
+    id: i64,
+    new_status: &str,
+    new_amount: Option<i128>,
+    new_deadline: Option<DateTime<Utc>>,
+) -> Result<u64, sqlx::Error> {
+    let mut builder = QueryBuilder::new("UPDATE bounties SET ");
+    builder.push("status = ");
+    builder.push_bind(new_status);
+    builder.push(", updated_at = now()");
+
+    if let Some(amt) = new_amount {
+        builder.push(", amount = ");
+        builder.push_bind(amt.to_string());
+    }
+    if let Some(deadline) = new_deadline {
+        builder.push(", deadline = ");
+        builder.push_bind(deadline);
+    }
+
+    builder.push(" WHERE id = ");
+    builder.push_bind(id);
+
+    let res = builder.build().execute(ex).await?;
+    Ok(res.rows_affected())
+}
+
 // ---- state transitions, applied by the indexer only ----
 
 pub async fn apply_released<'e>(

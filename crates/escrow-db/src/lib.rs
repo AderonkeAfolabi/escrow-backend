@@ -56,6 +56,10 @@ impl Db {
     pub async fn ping(&self) -> Result<(), DbError> {
         sqlx::query("SELECT 1").execute(&self.pool).await.map(|_| ())
     }
+
+    pub async fn get_bounty_totals(&self, token: &str) -> Result<(i128, i128, i128, i128, i128), DbError> {
+        bounties::get_totals_for_token(&self.pool, token).await
+    }
 }
 
 /// Unique-constraint violation (Postgres 23505): the caller lost a race and should treat it as "already exists".
