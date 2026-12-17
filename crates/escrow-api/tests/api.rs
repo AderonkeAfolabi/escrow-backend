@@ -276,6 +276,7 @@ async fn the_bounty_list_filters_sorts_and_pages(pool: PgPool) {
     }
     let all = get(&e, "/bounties").await;
     assert_eq!(all.status, StatusCode::OK);
+    assert_eq!(all.headers["cache-control"], "public, max-age=10, stale-while-revalidate=30");
     let ids = |r: &Resp| r.body["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(ids(&all), ["4", "3", "2", "1"]);
     assert_eq!(all.body["nextCursor"], Value::Null);
@@ -348,6 +349,7 @@ async fn a_bounty_detail_includes_prs_reviews_and_payouts(pool: PgPool) {
 
     let r = get(&e, "/bounties/4").await;
     assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers["cache-control"], "public, max-age=5");
     assert_eq!(
         (r.body["id"].as_str(), r.body["repo"]["fullName"].as_str(), r.body["prs"][0]["authorLogin"].as_str()),
         (Some("4"), Some("acme/widgets"), Some("dev"))
@@ -356,6 +358,7 @@ async fn a_bounty_detail_includes_prs_reviews_and_payouts(pool: PgPool) {
     assert_eq!(r.body["payouts"][0]["status"], "PENDING_WALLET");
     assert!(r.body.get("lastEventId").is_none());
     assert_eq!(get(&e, "/bounties/999").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(get(&e, "/bounties/999").await.headers["cache-control"], "no-store");
     assert_eq!(get(&e, "/bounties/99999999999999999999").await.status, StatusCode::NOT_FOUND);
 }
 
