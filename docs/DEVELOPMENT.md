@@ -119,14 +119,13 @@ cargo +nightly fuzz run --fuzz-dir crates/escrow-chain/fuzz decode_scval
 When the contract changes its errors:
 
 ```bash
-scripts/sync-contract-errors.sh [<commit-sha>]   # default: head of the contracts repo; needs `gh`
+scripts/sync-contract-errors.sh [<ref>]   # branch, tag or commit; default: head of the contracts repo; needs `gh`
 # edit CONTRACT_ERRORS (code, name, friendly message) until this passes:
 cargo test -p escrow-core --test contract_errors_sync
 ```
 
-Commit the updated fixture files together with the table change. The test needs no network.
+The script writes both fixture files and prints the codes that differ from `CONTRACT_ERRORS`. Commit the updated fixture files together with the table change. The test needs no network.
 
->>>>>>> 7461cc4 (ci(contract-errors): check the error table against a pinned escrow-contracts errors.rs (Closes #195))
 ## Conventions
 
 - `cargo fmt` (config in `rustfmt.toml`), clippy clean with `-D warnings`, no `unsafe`.
