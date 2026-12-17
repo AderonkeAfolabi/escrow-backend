@@ -8,7 +8,7 @@ use crate::{
     dispatch::{DispatchDeps, dispatch_webhook},
     error::EngineError,
     jobs as kinds,
-    ops::{AlertInputs, AlertSender, collect_alerts},
+    ops::{AlertInputs, AlertSender, Alert, collect_alerts},
     ports::ReviewRunner,
     pulls::recover_missed_merges,
     sync::{
@@ -251,7 +251,7 @@ async fn run_solvency_checks(
                 if let Some(msg) = alert_msg {
                     tracing::warn!(token = %token, severity = ?check.severity, "solvency alert: {}", msg);
                     if check.severity == crate::solvency::SolvencySeverity::Critical {
-                        alerts.send(&[ops::Alert::new(&format!("solvency_{}", token), msg)], std::time::Instant::now()).await;
+                        alerts.send(&[Alert::new(&format!("solvency_{}", token), msg)], std::time::Instant::now()).await;
                     }
                 }
             }
