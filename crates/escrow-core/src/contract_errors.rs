@@ -4,7 +4,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// `(code, variant name, message for people)`. Clients branch on the name; the message is shown as is.
-pub const CONTRACT_ERRORS: [(u32, &str, &str); 26] = [
+pub const CONTRACT_ERRORS: [(u32, &str, &str); 34] = [
     (1, "AlreadyInitialized", "The escrow contract has already been initialized."),
     (2, "NotInitialized", "The escrow contract has not been initialized yet."),
     (3, "Unauthorized", "This account is not allowed to perform this action."),
@@ -28,9 +28,17 @@ pub const CONTRACT_ERRORS: [(u32, &str, &str); 26] = [
     (21, "NothingToClaim", "There is nothing to claim for this account."),
     (22, "AlreadyClaimed", "This has already been claimed."),
     (23, "ConflictOfInterest", "The winner cannot be the arbiter or the treasury."),
-    (24, "UnexpectedTransferAmount", "The token credited a different amount than requested, so the transfer was refused."),
-    (25, "NoOpAdminChange", "The new admin is the same as the current admin."),
-    (26, "NothingToSweep", "There is no excess balance to sweep."),
+    (24, "RelayerLimitExceeded", "The relayer has reached its release limit for now. Try later, or the maintainer can release it."),
+    (25, "InvalidWinners", "Choose between one and five different winners."),
+    (26, "UpgradeNotReady", "The contract upgrade cannot be run until its waiting period ends."),
+    (27, "NoPendingUpgrade", "There is no contract upgrade waiting."),
+    (28, "UpgradeDelayCannotDecrease", "The upgrade waiting period cannot be made shorter."),
+    (29, "InvalidKey", "The repository or issue number is not valid."),
+    (30, "ContractAddressRejected", "Use a normal account address, not a contract address."),
+    (31, "InvalidLimits", "The token limits are not valid."),
+    (32, "UpgradeExpired", "The contract upgrade expired before it was run. It must be proposed again."),
+    (33, "UpgradeAlreadyPending", "A contract upgrade is already waiting. Run or cancel it first."),
+    (34, "RefundWindowOpen", "This bounty is now refundable, so it can no longer be topped up."),
 ];
 
 static CONTRACT_ERR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Error\(Contract, #(\d+)\)").unwrap());
