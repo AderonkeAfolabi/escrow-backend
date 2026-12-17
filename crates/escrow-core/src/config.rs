@@ -3,6 +3,7 @@
 //! Variable names match the TypeScript API, so an existing `.env` keeps working.
 
 use regex::Regex;
+use serde_json::{Map, Value, json};
 use std::{collections::HashMap, fmt, ops::RangeInclusive, str::FromStr};
 
 /// Duration of a worker job lease in seconds; AI request timeouts must stay below this.
@@ -15,6 +16,66 @@ pub const MAX_INDEXER_INTERVAL_SECS: u64 = 3600;
 /// exactly the window's edge would already be out of range by the time the request arrives.
 pub const MAX_INDEXER_LOOKBACK_LEDGERS: u32 = 120_000;
 pub const MAX_REVIEW_DEBOUNCE_SECS: u64 = 3600;
+
+/// Every environment variable [`Config`] reads. Reading an unlisted name panics in debug builds, and a test
+/// requires each listed name to appear in `docs/CONFIGURATION.md` and `.env.example`.
+pub const ENV_VARS: &[&str] = &[
+    "STELLAR_NETWORK",
+    "STELLAR_RPC_URL",
+    "STELLAR_NETWORK_PASSPHRASE",
+    "STELLAR_RPC_TIMEOUT_SECS",
+    "BOUNTY_CONTRACT_ID",
+    "TOKEN_USDC_CONTRACT_ID",
+    "TOKEN_XLM_CONTRACT_ID",
+    "TOKEN_MIN_AMOUNT",
+    "TOKEN_MAX_AMOUNT",
+    "MIN_DAYS",
+    "MAX_DAYS",
+    "PORT",
+    "LOG_LEVEL",
+    "DATABASE_URL",
+    "DB_MAX_CONNECTIONS",
+    "WORKER_CONCURRENCY",
+    "API_PUBLIC_URL",
+    "WEB_PUBLIC_URL",
+    "SESSION_SECRET",
+    "CSRF_SECRET",
+    "GITHUB_WEBHOOK_SECRET",
+    "TRUST_PROXY",
+    "TRUST_PROXY_HOPS",
+    "METRICS_TOKEN",
+    "RATE_LIMIT_STORE",
+    "GITHUB_APP_ID",
+    "GITHUB_APP_SLUG",
+    "GITHUB_APP_PRIVATE_KEY",
+    "GITHUB_CLIENT_ID",
+    "GITHUB_CLIENT_SECRET",
+    "ADMIN_GITHUB_IDS",
+    "ANTHROPIC_API_KEY",
+    "AI_MODEL",
+    "AI_TIMEOUT_SECS",
+    "AI_MAX_REVIEWS_PER_PR_PER_DAY",
+    "AI_MAX_REVIEWS_PER_REPO_PER_DAY",
+    "AI_REPO_CONTEXT",
+    "AI_PRICE_INPUT_PER_MTOK",
+    "AI_PRICE_OUTPUT_PER_MTOK",
+    "AI_DAILY_BUDGET_USD",
+    "AI_MONTHLY_BUDGET_USD",
+    "REVIEW_DEBOUNCE_SECS",
+    "EXPLORER_TX_URL_TEMPLATE",
+    "RELAYER_SECRET",
+    "RELAYER_CHANNEL_SECRETS",
+    "RELAYER_MIN_XLM_ALERT",
+    "RELAYER_CONFIRM_WAIT_SECS",
+    "RELAYER_SIGNER",
+    "VAULT_ADDR",
+    "VAULT_TRANSIT_KEY",
+    "VAULT_TOKEN",
+    "ALERT_WEBHOOK_URL",
+    "INDEXER_START_LEDGER",
+    "INDEXER_INTERVAL_SECS",
+    "INDEXER_LOOKBACK_LEDGERS",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
@@ -162,6 +223,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn raw(&self, k: &str) -> Option<&'a str> {
+        debug_assert!(ENV_VARS.contains(&k), "{k} is missing from ENV_VARS");
         self.env.get(k).map(String::as_str).map(str::trim).filter(|v| !v.is_empty())
     }
     fn required(&mut self, k: &str) -> String {
@@ -259,6 +321,19 @@ impl<'a> Reader<'a> {
     }
     fn warn(&mut self, msg: String) {
         self.warnings.push(msg);
+    }
+}
+
+fn mask(secret: &str) -> String {
+    format!("*** ({} chars)", secret.chars().count())
+}
+
+/// Shows a bare `scheme://host[:port]`. Providers put API keys in the userinfo, path or query, so a URL
+/// with any of those is masked whole.
+fn mask_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((_, rest)) if !rest.contains(['@', '/', '?', '#']) => url.to_string(),
+        _ => mask(url),
     }
 }
 
@@ -564,6 +639,132 @@ impl Config {
         if r.errors.is_empty() { Ok(cfg) } else { Err(ConfigError(r.errors)) }
     }
 
+    /// Every field, safe to print: a secret is replaced by `***` and its length. The destructuring is
+    /// exhaustive on purpose, so a new field does not compile until someone decides how to show it.
+    pub fn redacted(&self) -> Map<String, Value> {
+        let Self {
+            log_level,
+            port,
+            database_url,
+            network,
+            rpc_url,
+            network_passphrase,
+            contract_id,
+            api_public_url,
+            web_public_url,
+            session_secret,
+            csrf_secret,
+            webhook_secret,
+            github,
+            admin_github_ids,
+            anthropic_api_key,
+            ai_model,
+            ai_timeout_secs,
+            ai_max_per_pr_per_day,
+            ai_max_per_repo_per_day,
+            ai_repo_context,
+            ai_price_input_per_mtok,
+            ai_price_output_per_mtok,
+            ai_daily_budget_usd,
+            ai_monthly_budget_usd,
+            explorer_tx_template,
+            relayer_secret,
+            relayer_channel_secrets,
+            relayer_min_xlm_alert,
+            alert_webhook_url,
+            token_usdc,
+            token_xlm,
+            token_min,
+            token_max,
+            min_days,
+            max_days,
+            stellar_rpc_timeout_secs,
+            relayer_confirm_wait_secs,
+            indexer_interval_secs,
+            indexer_lookback_ledgers,
+            review_debounce_secs,
+            trust_proxy,
+            trust_proxy_hops,
+            metrics_token,
+            indexer_start_ledger,
+            db_max_connections,
+            worker_concurrency,
+            shared_rate_limits,
+            relayer_signer,
+            vault_addr,
+            vault_transit_key,
+            vault_token,
+            warnings,
+        } = self;
+        let github = github.as_ref().map(|GithubAppConfig { app_id, slug, private_key, client_id, client_secret }| {
+            json!({
+                "app_id": app_id,
+                "slug": slug,
+                "private_key": mask(private_key),
+                "client_id": client_id,
+                "client_secret": mask(client_secret),
+            })
+        });
+        let secret = |v: &Option<String>| v.as_deref().map(mask);
+        [
+            ("log_level", json!(log_level)),
+            ("port", json!(port)),
+            ("database_url", json!(mask(database_url))),
+            ("network", json!(format!("{network:?}").to_lowercase())),
+            ("rpc_url", json!(mask_url(rpc_url))),
+            ("network_passphrase", json!(network_passphrase)),
+            ("contract_id", json!(contract_id)),
+            ("api_public_url", json!(api_public_url)),
+            ("web_public_url", json!(web_public_url)),
+            ("session_secret", json!(mask(session_secret))),
+            ("csrf_secret", json!(mask(csrf_secret))),
+            ("webhook_secret", json!(mask(webhook_secret))),
+            ("github", json!(github)),
+            ("admin_github_ids", json!(admin_github_ids)),
+            ("anthropic_api_key", json!(secret(anthropic_api_key))),
+            ("ai_model", json!(ai_model)),
+            ("ai_timeout_secs", json!(ai_timeout_secs)),
+            ("ai_max_per_pr_per_day", json!(ai_max_per_pr_per_day)),
+            ("ai_max_per_repo_per_day", json!(ai_max_per_repo_per_day)),
+            ("ai_repo_context", json!(ai_repo_context)),
+            ("ai_price_input_per_mtok", json!(ai_price_input_per_mtok)),
+            ("ai_price_output_per_mtok", json!(ai_price_output_per_mtok)),
+            ("ai_daily_budget_usd", json!(ai_daily_budget_usd)),
+            ("ai_monthly_budget_usd", json!(ai_monthly_budget_usd)),
+            ("explorer_tx_template", json!(explorer_tx_template)),
+            ("relayer_secret", json!(secret(relayer_secret))),
+            ("relayer_channel_secrets", json!(relayer_channel_secrets.iter().map(|s| mask(s)).collect::<Vec<_>>())),
+            ("relayer_min_xlm_alert", json!(relayer_min_xlm_alert)),
+            ("alert_webhook_url", json!(secret(alert_webhook_url))),
+            ("token_usdc", json!(token_usdc)),
+            ("token_xlm", json!(token_xlm)),
+            ("token_min", json!(token_min.to_string())),
+            ("token_max", json!(token_max.to_string())),
+            ("min_days", json!(min_days)),
+            ("max_days", json!(max_days)),
+            ("stellar_rpc_timeout_secs", json!(stellar_rpc_timeout_secs)),
+            ("relayer_confirm_wait_secs", json!(relayer_confirm_wait_secs)),
+            ("indexer_interval_secs", json!(indexer_interval_secs)),
+            ("indexer_lookback_ledgers", json!(indexer_lookback_ledgers)),
+            ("review_debounce_secs", json!(review_debounce_secs)),
+            ("trust_proxy", json!(trust_proxy)),
+            ("trust_proxy_hops", json!(trust_proxy_hops)),
+            ("metrics_token", json!(secret(metrics_token))),
+            ("indexer_start_ledger", json!(indexer_start_ledger)),
+            ("db_max_connections", json!(db_max_connections)),
+            ("worker_concurrency", json!(worker_concurrency)),
+            ("shared_rate_limits", json!(shared_rate_limits)),
+            ("relayer_signer", json!(relayer_signer)),
+            ("vault_addr", json!(vault_addr.as_deref().map(mask_url))),
+            ("vault_transit_key", json!(vault_transit_key)),
+            ("vault_token", json!(secret(vault_token))),
+            ("warnings", json!(warnings)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+    }
+
     /// Whether cookies should carry the `Secure` flag (true when the public API URL is https).
     pub fn secure_cookies(&self) -> bool {
         self.api_public_url.starts_with("https://")
@@ -623,6 +824,69 @@ mod tests {
         assert!(c.github.is_none() && c.relayer_secret.is_none());
         assert_eq!((c.min_days, c.max_days), (1, 90));
         assert!(!c.secure_cookies());
+    }
+
+    #[test]
+    fn redacted_output_contains_no_secret_value() {
+        let pem = format!("-----BEGIN {0} KEY-----\nLEAKpem\n-----END {0} KEY-----", "PRIVATE");
+        let relayer = format!("S{}", "Q".repeat(55));
+        let channel = format!("S{}", "W".repeat(55));
+        let secrets = [
+            ("DATABASE_URL", "postgres://u:LEAKdb@localhost/db"),
+            ("STELLAR_RPC_URL", "https://rpc.example/v1/LEAKrpc"),
+            ("SESSION_SECRET", "LEAKsession-0123456789012345678901"),
+            ("CSRF_SECRET", "LEAKcsrf-0123456789012345678901234"),
+            ("GITHUB_WEBHOOK_SECRET", "LEAKwebhook"),
+            ("GITHUB_APP_PRIVATE_KEY", pem.as_str()),
+            ("GITHUB_CLIENT_SECRET", "LEAKclient"),
+            ("ANTHROPIC_API_KEY", "LEAKanthropic"),
+            ("RELAYER_SECRET", relayer.as_str()),
+            ("RELAYER_CHANNEL_SECRETS", channel.as_str()),
+            ("ALERT_WEBHOOK_URL", "https://hooks.example/LEAKalert"),
+            ("METRICS_TOKEN", "LEAKmetrics"),
+            ("VAULT_ADDR", "https://user:LEAKvaultaddr@vault.example"),
+            ("VAULT_TOKEN", "LEAKvault"),
+        ];
+        let mut env = with(&[("GITHUB_APP_ID", "1"), ("GITHUB_APP_SLUG", "app"), ("GITHUB_CLIENT_ID", "Iv1.abc")]);
+        env.extend(secrets.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        let out = Value::Object(Config::from_map(&env).unwrap().redacted()).to_string();
+
+        for (name, value) in secrets {
+            // JSON escapes newlines, so compare the escaped form
+            let escaped = json!(value).to_string();
+            assert!(!out.contains(escaped.trim_matches('"')), "{name} leaked: {out}");
+        }
+        assert!(!out.contains("LEAK"), "{out}");
+        assert!(out.contains(r#""webhook_secret":"*** (11 chars)""#), "{out}");
+    }
+
+    #[test]
+    fn a_bare_rpc_origin_is_shown_and_unset_secrets_are_null() {
+        let out = Config::from_map(&base()).unwrap().redacted();
+        assert_eq!(out["rpc_url"], "https://soroban-testnet.stellar.org");
+        assert_eq!((&out["relayer_secret"], &out["github"]), (&Value::Null, &Value::Null));
+    }
+
+    fn assert_documented(file: &str, documented: impl Fn(&str) -> bool) {
+        let missing: Vec<_> = ENV_VARS.iter().filter(|name| !documented(name)).collect();
+        assert!(missing.is_empty(), "variables missing from {file}: {missing:?}");
+    }
+
+    #[test]
+    fn every_variable_is_in_configuration_md() {
+        let doc = include_str!("../../../docs/CONFIGURATION.md");
+        assert_documented("docs/CONFIGURATION.md", |name| doc.contains(&format!("`{name}`")));
+    }
+
+    #[test]
+    fn every_variable_is_in_env_example() {
+        // an assignment line, commented out or not; a mention inside prose does not count
+        let names: std::collections::HashSet<&str> = include_str!("../../../.env.example")
+            .lines()
+            .filter_map(|l| l.trim_start_matches(['#', ' ']).split_once('='))
+            .map(|(name, _)| name)
+            .collect();
+        assert_documented(".env.example", |name| names.contains(name));
     }
 
     #[test]

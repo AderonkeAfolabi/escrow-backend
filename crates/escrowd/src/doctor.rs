@@ -2,9 +2,10 @@
 
 use crate::runtime;
 use anyhow::Result;
-use escrow_chain::{ChainReader, ReleaseSigner};
-use escrow_core::config::{Config, Network};
+use escrow_chain::{ChainError, ChainReader, ReleaseSigner, TokenInfo};
+use escrow_core::config::{Config, GithubAppConfig, Network};
 use escrow_db::webhooks;
+use escrow_github::{GithubApi, GithubClient, GithubClientConfig};
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,54 @@ fn check_metrics(r: &mut Report, token: Option<&str>) {
     }
 }
 
+/// `lookup` is the contract's answer for this token, or `None` when the contract could not be read at all.
+fn check_token(r: &mut Report, symbol: &str, id: &str, lookup: Option<Result<Option<TokenInfo>, ChainError>>) {
+    let name = format!("{symbol} token");
+    let short = &id[..id.len().min(8)];
+    match lookup {
+        _ if id.is_empty() => r.add(
+            Status::Warn,
+            &name,
+            format!("TOKEN_{symbol}_CONTRACT_ID is not set: `/bounty … {symbol}` is refused"),
+            Some(format!("Set TOKEN_{symbol}_CONTRACT_ID.")),
+        ),
+        None => r.add(Status::Warn, &name, format!("{short}… not verified: the contract was not read"), None::<String>),
+        Some(Ok(Some(_))) => r.ok(&name, format!("{short}… allowlisted on the contract")),
+        Some(Ok(None)) => r.add(
+            Status::Warn,
+            &name,
+            format!("{short}… is not allowlisted on the contract: funding with it will be rejected"),
+            Some(format!("Fix TOKEN_{symbol}_CONTRACT_ID or allowlist the token (set_token).")),
+        ),
+        Some(Err(e)) => r.add(
+            Status::Warn,
+            &name,
+            format!("{short}… could not be checked: {e}"),
+            Some("Check that the contract is up to date and Stellar RPC is healthy."),
+        ),
+    }
+}
+
+/// Proves the App ID and private key work. Only the slug, permissions and counts are reported, never a token.
+async fn check_github(r: &mut Report, app: &GithubAppConfig) {
+    let fix = Some("Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.");
+    let gh = match GithubClient::new(GithubClientConfig::new(&app.app_id, &app.private_key)) {
+        Ok(gh) => gh,
+        Err(e) => return r.add(Status::Fail, "github app", e.to_string(), fix),
+    };
+    let info = match gh.app().await {
+        Ok(info) => info,
+        Err(e) => return r.add(Status::Fail, "github app", e.to_string(), fix),
+    };
+    let permissions = info.permissions.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(", ");
+    match gh.list_installations().await {
+        Ok(i) => {
+            r.ok("github app", format!("authenticated as {}; permissions [{permissions}]; installed on {} account(s)", info.slug, i.len()))
+        }
+        Err(e) => r.add(Status::Fail, "github app", e.to_string(), fix),
+    }
+}
+
 pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
     let mut r = Report::new();
     r.ok("configuration", format!("valid ({:?}, contract {}…)", cfg.network, &cfg.contract_id[..8]));
@@ -116,7 +165,9 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
         r.add(Status::Warn, "configuration", warning.clone(), None::<String>);
     }
 
-    match runtime::connect(cfg.clone(), false).await {
+    let mut chain = None;
+    // The GitHub App is checked on its own below, so a bad key is not reported as a database failure.
+    match runtime::connect(Config { github: None, ..cfg.clone() }, false).await {
         Err(e) => r.add(Status::Fail, "database", format!("{e:#}"), Some("Check DATABASE_URL and that Postgres is running.")),
         Ok(rt) => {
             let migrated: Result<i64, _> =
@@ -143,11 +194,14 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
                             Some("Check that BOUNTY_CONTRACT_ID is right for this network."),
                         ),
                         Ok(c) => {
+                            chain = Some(rt.chain.clone());
+                            // there is no local arbiter setting to compare with: the arbiter signs in their own wallet
                             let detail = format!(
-                                "fee {:.2}%, refund grace {} h, arbiter {}…",
+                                "fee {:.2}%, refund grace {} h, arbiter {}, relayer {}",
                                 f64::from(c.fee_bps) / 100.0,
                                 c.grace_secs / 3600,
-                                &c.arbiter[..8]
+                                c.arbiter,
+                                c.relayer
                             );
                             if c.paused {
                                 r.add(
@@ -163,7 +217,10 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
                                 None => r.add(
                                     Status::Warn,
                                     "relayer",
-                                    "no RELAYER_SECRET: automatic payouts are off; maintainers must sign every release",
+                                    format!(
+                                        "no RELAYER_SECRET to compare with the contract's relayer {}: automatic payouts are off",
+                                        c.relayer
+                                    ),
                                     Some("Set RELAYER_SECRET to enable automatic payouts."),
                                 ),
                                 Some(rel) => {
@@ -181,7 +238,7 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
                                     } else {
                                         match bal {
                                             Ok(b) if b >= cfg.relayer_min_xlm_alert => {
-                                                r.ok("relayer", format!("{}…, balance {b:.2} XLM", &addr[..8]))
+                                                r.ok("relayer", format!("{}… matches the contract, balance {b:.2} XLM", &addr[..8]))
                                             }
                                             Ok(b) => r.add(
                                                 Status::Warn,
@@ -228,12 +285,7 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
                 }
             }
 
-            if rt.github_configured {
-                match rt.gh.list_installations().await {
-                    Ok(i) => r.ok("github app", format!("authenticated; installed on {} account(s)", i.len())),
-                    Err(e) => r.add(Status::Fail, "github app", format!("{e}"), Some("Check GITHUB_APP_ID and the private key.")),
-                }
-            } else {
+            if cfg.github.is_none() {
                 let waiting = match escrow_engine::jobs::count_waiting_for_github(&rt.db.pool).await {
                     Ok(n) => format!("; {n} job(s) waiting for it"),
                     Err(_) => String::new(),
@@ -248,18 +300,15 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
         }
     }
 
-    for (name, id) in [("USDC token", &cfg.token_usdc), ("XLM token", &cfg.token_xlm)] {
-        if id.is_empty() {
-            let sym = name.split(' ').next().unwrap_or("");
-            r.add(
-                Status::Warn,
-                name,
-                format!("TOKEN_{sym}_CONTRACT_ID is not set: `/bounty … {sym}` is refused"),
-                Some(format!("Set TOKEN_{sym}_CONTRACT_ID.")),
-            );
-        } else {
-            r.ok(name, id[..id.len().min(8)].to_string() + "…");
-        }
+    if let Some(app) = &cfg.github {
+        check_github(&mut r, app).await;
+    }
+    for (symbol, id) in [("USDC", &cfg.token_usdc), ("XLM", &cfg.token_xlm)] {
+        let lookup = match &chain {
+            Some(chain) if !id.is_empty() => Some(chain.get_token(id).await),
+            _ => None,
+        };
+        check_token(&mut r, symbol, id, lookup);
     }
     if cfg.anthropic_api_key.is_some() {
         r.ok("ai review", format!("enabled ({})", cfg.ai_model));
@@ -344,6 +393,36 @@ mod tests {
         );
         assert_eq!(arr[2], json!({ "name": "database", "status": "fail", "detail": "connection refused", "fix": "Check DATABASE_URL." }));
         assert_eq!(r.failed_count(), 1);
+    }
+
+    #[test]
+    fn tokens_are_warned_about_unless_the_contract_allowlists_them() {
+        let mut r = Report::new();
+        let limits = TokenInfo { min_amount: 1, max_amount: 2, fee_bps: None };
+        check_token(&mut r, "XLM", "CDLZFC3SXXXX", Some(Ok(Some(limits))));
+        check_token(&mut r, "USDC", "CUNKNOWNXXXX", Some(Ok(None)));
+        check_token(&mut r, "USDC", "CUNKNOWNXXXX", Some(Err(ChainError::Busy)));
+        check_token(&mut r, "USDC", "CUNKNOWNXXXX", None);
+        check_token(&mut r, "USDC", "", None);
+        let statuses: Vec<_> = r.checks.iter().map(|c| c.status).collect();
+        assert_eq!(statuses, [Status::Ok, Status::Warn, Status::Warn, Status::Warn, Status::Warn]);
+        assert!(r.checks[1].detail.contains("not allowlisted"));
+        assert!(r.checks[4].detail.contains("is not set"));
+    }
+
+    #[tokio::test]
+    async fn a_malformed_app_key_fails_the_github_check_without_echoing_it() {
+        let app = GithubAppConfig {
+            app_id: "1".into(),
+            slug: "app".into(),
+            private_key: "LEAKkey".into(),
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+        };
+        let mut r = Report::new();
+        check_github(&mut r, &app).await;
+        assert_eq!((r.checks[0].status, r.checks[0].name.as_str()), (Status::Fail, "github app"));
+        assert!(!r.format_human().contains("LEAK"));
     }
 
     #[test]

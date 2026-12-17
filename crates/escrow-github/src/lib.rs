@@ -9,7 +9,7 @@ pub mod error;
 pub mod oauth;
 pub mod payloads;
 
-pub use api::{CiConclusion, GithubApi, InstallationInfo, Issue, Pull, PullFile, PullUser, RepoInfo};
+pub use api::{AppInfo, CiConclusion, GithubApi, InstallationInfo, Issue, Pull, PullFile, PullUser, RepoInfo};
 pub use client::{GithubClient, GithubClientConfig};
 pub use error::GithubError;
 pub use oauth::{GithubUser, OAuthClient, OAuthError};

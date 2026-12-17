@@ -3,7 +3,7 @@
 //! hostile repo name or login can never redirect a request to another endpoint.
 
 use crate::{
-    api::{CiConclusion, GithubApi, InstallationInfo, Issue, Pull, PullFile, RepoInfo},
+    api::{AppInfo, CiConclusion, GithubApi, InstallationInfo, Issue, Pull, PullFile, RepoInfo},
     error::GithubError,
 };
 use async_trait::async_trait;
@@ -194,6 +194,15 @@ impl GithubClient {
         let claims = AppClaims { iat: t - 30, exp: t + 540, iss: &self.app_id };
         jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
             .map_err(|e| GithubError::Invalid(format!("could not sign the App JWT: {e}")))
+    }
+
+    /// Who this App is. Authenticates with the App JWT alone, so success proves the ID and private key.
+    pub async fn app(&self) -> Result<AppInfo, GithubError> {
+        let r = self.http.get(format!("{}/app", self.api)).headers(self.base_headers()).bearer_auth(self.app_jwt()?).send().await?;
+        if !r.status().is_success() {
+            return Err(GithubError::Status { status: r.status().as_u16(), what: "GET /app".into() });
+        }
+        r.json().await.map_err(|e| GithubError::Decode(e.to_string()))
     }
 
     async fn installation_token(&self, id: i64, force: bool) -> Result<String, GithubError> {

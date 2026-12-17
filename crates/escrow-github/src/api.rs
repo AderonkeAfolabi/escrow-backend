@@ -83,6 +83,15 @@ pub struct RepoInfo {
 }
 
 /// What the backend does on GitHub. Production: [`crate::GithubClient`]; tests: in-memory fakes.
+/// The App itself, as `GET /app` describes it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppInfo {
+    pub slug: String,
+    /// permission name -> access level (`read`, `write`, ...)
+    #[serde(default)]
+    pub permissions: std::collections::BTreeMap<String, String>,
+}
+
 #[async_trait]
 pub trait GithubApi: Send + Sync {
     /// Repository permission of a user: `admin | maintain | write | triage | read | none`.
