@@ -98,9 +98,42 @@ pub async fn check_token_solvency(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use escrow_chain::{ChainError, ChainReader, TokenInfo, TokenTotals};
+
+    struct FakeSolvencyReader {
+        ledger: u32,
+        totals: TokenTotals,
+        token_info: TokenInfo,
+    }
+
+    #[async_trait]
+    impl ChainReader for FakeSolvencyReader {
+        async fn get_bounty(&self, _id: u64) -> Result<escrow_chain::ChainBounty, ChainError> {
+            Err(ChainError::Invalid("not used".into()))
+        }
+        async fn get_config(&self) -> Result<escrow_chain::ContractConfig, ChainError> {
+            Err(ChainError::Invalid("not used".into()))
+        }
+        async fn latest_ledger(&self) -> Result<u32, ChainError> {
+            Ok(self.ledger)
+        }
+        async fn get_totals(&self, _token: &str) -> Result<TokenTotals, ChainError> {
+            Ok(self.totals.clone())
+        }
+        async fn get_token(&self, _token: &str) -> Result<TokenInfo, ChainError> {
+            Ok(self.token_info.clone())
+        }
+        async fn get_oldest_ledger(&self) -> Result<u32, ChainError> {
+            Ok(self.ledger - 100)
+        }
+    }
+
+    // Integration tests for check_token_solvency would require a real database.
+    // The severity logic is validated through the struct-based tests below.
 
     #[test]
-    fn solvency_ok_when_balanced() {
+    fn solvency_ok_when_balanced_struct() {
         let check = SolvencyCheck {
             token: "CUSDC".to_string(),
             ledger_number: 1000,
@@ -120,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn solvency_critical_when_insolvent() {
+    fn solvency_critical_when_insolvent_struct() {
         let check = SolvencyCheck {
             token: "CUSDC".to_string(),
             ledger_number: 1000,

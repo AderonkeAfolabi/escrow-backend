@@ -3,7 +3,7 @@
 
 use crate::{
     error::ChainError,
-    types::{BuiltTx, ChainBounty, ContractConfig, EventsPage, FundParams, TxOutcome},
+    types::{BuiltTx, ChainBounty, ContractConfig, EventsPage, FundParams, TokenInfo, TokenTotals, TxOutcome},
 };
 use async_trait::async_trait;
 
@@ -13,6 +13,12 @@ pub trait ChainReader: Send + Sync {
     async fn get_bounty(&self, id: u64) -> Result<ChainBounty, ChainError>;
     async fn get_config(&self) -> Result<ContractConfig, ChainError>;
     async fn latest_ledger(&self) -> Result<u32, ChainError>;
+    /// Get per-token accounting totals (funded, released, fees, refunded).
+    async fn get_totals(&self, token: &str) -> Result<TokenTotals, ChainError>;
+    /// Get per-token info (token address and limit).
+    async fn get_token(&self, token: &str) -> Result<TokenInfo, ChainError>;
+    /// Get the oldest ledger retained by the RPC (for gap detection).
+    async fn get_oldest_ledger(&self) -> Result<u32, ChainError>;
 }
 
 #[async_trait]
