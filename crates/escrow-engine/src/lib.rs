@@ -20,6 +20,7 @@ pub mod poll_monitor;
 pub mod ports;
 pub mod pulls;
 pub mod reconcile;
+pub mod solvency;
 pub mod sync;
 pub mod webhook_guard;
 pub mod worker;

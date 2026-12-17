@@ -113,7 +113,7 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
 
     // Show configuration warnings
     for warning in &cfg.warnings {
-        r.add(Status::Warn, "configuration", warning.clone(), None);
+        r.add(Status::Warn, "configuration", warning.clone(), None::<String>);
     }
 
     match runtime::connect(cfg.clone(), false).await {

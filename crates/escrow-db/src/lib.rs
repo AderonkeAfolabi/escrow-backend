@@ -18,6 +18,7 @@ pub mod payouts;
 pub mod prs;
 pub mod rate_limits;
 pub mod reviews;
+pub mod rpc_metrics;
 pub mod serde_helpers;
 pub mod sessions;
 pub mod untracked;

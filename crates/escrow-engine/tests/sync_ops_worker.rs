@@ -700,3 +700,71 @@ async fn card_and_announce_jobs_validate_their_payload(pool: PgPool) {
     assert!(handle_job(&worker(&w, None), &unknown).await.is_err());
     let _ = (BountyStatus::Open, prs::get(&pool, 1).await);
 }
+
+// ---------------- enqueue notifications ----------------
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn enqueue_notifies_only_on_commit_and_not_when_deduplicated(pool: PgPool) {
+    use std::time::Duration;
+    let mut listener = jobs::listen(&pool).await.unwrap();
+    let quiet = Duration::from_millis(200);
+
+    let mut tx = pool.begin().await.unwrap();
+    kinds::enqueue_card_refresh(&mut *tx, 1).await.unwrap();
+    assert!(tokio::time::timeout(quiet, listener.recv()).await.is_err(), "nothing before commit");
+    tx.commit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), listener.recv()).await.expect("notified on commit").unwrap();
+
+    kinds::enqueue_card_refresh(&pool, 1).await.unwrap();
+    assert!(tokio::time::timeout(quiet, listener.recv()).await.is_err(), "a deduplicated enqueue is silent");
+}
+
+/// Latency from enqueue to done, with a fallback poll far longer than a notification takes.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_notification_beats_the_poll_interval(pool: PgPool) {
+    use std::time::Duration;
+    const POLL: Duration = Duration::from_secs(3);
+    let settle = Duration::from_millis(500); // long enough for the worker to find nothing and go idle
+    let w = world(pool.clone()).await;
+
+    // before: the old loop, claim then sleep for the whole interval
+    let polling = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            while jobs::claim(&pool, &[kinds::WEBHOOK], 60).await.unwrap().is_none() {
+                tokio::time::sleep(POLL).await;
+            }
+        }
+    });
+    tokio::time::sleep(settle).await;
+    let start = Instant::now();
+    kinds::enqueue_webhook(&pool, "before", "ping", &json!({})).await.unwrap();
+    polling.await.unwrap();
+    let before = start.elapsed();
+
+    // after: the real worker
+    let stop = CancellationToken::new();
+    let q = tokio::spawn(run_queue(worker(&w, None), stop.clone(), 1, POLL));
+    tokio::time::sleep(settle).await;
+    webhooks::insert_delivery(&pool, "after", "ping").await.unwrap();
+    let start = Instant::now();
+    kinds::enqueue_webhook(&pool, "after", "ping", &json!({})).await.unwrap();
+    until(|| async {
+        sqlx::query_scalar::<_, bool>("SELECT status = 'done' FROM jobs WHERE dedupe_key = 'webhook:after'").fetch_one(&pool).await.unwrap()
+    })
+    .await;
+    let after = start.elapsed();
+    stop.cancel();
+    q.await.unwrap();
+
+    println!("enqueue latency: before (polling) {before:?}, after (LISTEN/NOTIFY) {after:?}");
+    assert!(after < before && after < Duration::from_secs(1), "before {before:?}, after {after:?}");
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn rpc_totals_accumulate_across_saves(pool: PgPool) {
+    let row = |v| ("getHealth".to_string(), "success".to_string(), v);
+    escrow_db::rpc_metrics::add(&pool, &[row(2)]).await.unwrap();
+    escrow_db::rpc_metrics::add(&pool, &[row(3)]).await.unwrap();
+    assert_eq!(escrow_db::rpc_metrics::all(&pool).await.unwrap(), [row(5)]);
+}

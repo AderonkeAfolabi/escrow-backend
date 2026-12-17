@@ -2,14 +2,40 @@
 
 use crate::indexer::CURSOR_ID;
 use chrono::{DateTime, Duration, Utc};
-use escrow_chain::ChainReader;
+use escrow_chain::{
+    ChainReader,
+    rpc::{self, MethodStats},
+};
 use escrow_core::PayoutStatus;
-use escrow_db::{Db, audit, disputes, jobs, payouts, webhooks};
+use escrow_db::{Db, audit, disputes, jobs, payouts, rpc_metrics, webhooks};
 use serde::Serialize;
 use std::{collections::HashMap, sync::Mutex, time::Instant};
 
 /// Ledgers behind the tip that we still call healthy (60 is about 5 minutes).
 pub const MAX_LAG_LEDGERS: i64 = 60;
+
+fn rpc_rows(method: &str, s: &MethodStats) -> impl Iterator<Item = rpc_metrics::Row> {
+    let totals = [(rpc::SERIES_SUCCESS, s.successes), (rpc::SERIES_ERROR, s.errors), (rpc::SERIES_SUM_MICROS, s.sum_micros)];
+    totals
+        .into_iter()
+        .map(|(series, v)| (series.to_string(), v))
+        .chain(rpc::LATENCY_BUCKETS_MS.into_iter().map(rpc::bucket_series).zip(s.buckets))
+        .map(move |(series, v)| (method.to_string(), series, v as i64))
+}
+
+/// Moves this process's RPC call counts into the shared totals. On failure they are kept for next time.
+pub async fn flush_rpc_metrics(db: &Db) -> Result<(), sqlx::Error> {
+    let taken = rpc::take_stats();
+    if taken.is_empty() {
+        return Ok(());
+    }
+    let rows: Vec<_> = taken.iter().flat_map(|(method, s)| rpc_rows(method, s)).collect();
+    let saved = rpc_metrics::add(&db.pool, &rows).await;
+    if saved.is_err() {
+        rpc::restore_stats(taken);
+    }
+    saved
+}
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
