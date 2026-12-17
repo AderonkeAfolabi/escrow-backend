@@ -57,6 +57,15 @@ impl ChainReader for FakeChain {
     async fn latest_ledger(&self) -> Result<u32, ChainError> {
         Ok(1)
     }
+    async fn get_totals(&self, _token: &str) -> Result<escrow_chain::TokenTotals, ChainError> {
+        Err(ChainError::Invalid("unused".into()))
+    }
+    async fn get_token(&self, _token: &str) -> Result<escrow_chain::TokenInfo, ChainError> {
+        Err(ChainError::Invalid("unused".into()))
+    }
+    async fn get_oldest_ledger(&self) -> Result<u32, ChainError> {
+        Ok(1)
+    }
 }
 
 #[derive(Default)]
