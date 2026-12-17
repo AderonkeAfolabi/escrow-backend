@@ -6,7 +6,7 @@
 //! replays at most one page, and replaying is harmless: every bounty remembers the last event it
 //! applied, and an older event is recognised as stale instead of being applied twice.
 
-use crate::{error::EngineError, jobs};
+use crate::{error::EngineError, jobs, poll_monitor::PollFailureMonitor};
 use chrono::{DateTime, Utc};
 use escrow_chain::{ChainError, ChainEvent, ChainReader, EventSource, EventsPage, events::cursor_ledger};
 use escrow_db::{Db, audit, bounties, disputes, intents, payouts, untracked, users, webhooks};
@@ -396,14 +396,16 @@ pub async fn run(d: IndexerDeps, stop: CancellationToken, interval: StdDuration)
             }
         };
 
-        let mut consecutive_failures: u32 = 0;
-        let mut backoff: StdDuration = StdDuration::from_secs(1);
+        let mut monitor = PollFailureMonitor::new(
+            FAILURE_ALERT_THRESHOLD,
+            StdDuration::from_secs(1),
+            StdDuration::from_secs(MAX_BACKOFF_SECS),
+        );
 
         while !stop.is_cancelled() {
             match poll_once(&d).await {
                 Ok(r) => {
-                    consecutive_failures = 0;
-                    backoff = StdDuration::from_secs(1);
+                    monitor.on_success();
                     if r.applied > 0 || r.anomalies > 0 {
                         tracing::info!(?r, "indexed");
                     }
@@ -414,20 +416,15 @@ pub async fn run(d: IndexerDeps, stop: CancellationToken, interval: StdDuration)
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "indexer poll failed");
-                    consecutive_failures += 1;
-                    if consecutive_failures >= FAILURE_ALERT_THRESHOLD {
-                        tracing::error!(
-                            error = %e,
-                            consecutive_failures,
-                            "indexer has failed repeatedly; alerting"
-                        );
+                    let (backoff, alert) = monitor.on_failure(e.to_string());
+                    if let Some(alert_msg) = alert {
+                        tracing::error!("{}", alert_msg);
                     }
-                    // Back off up to a cap while failing
+                    // Back off while failing
                     tokio::select! {
                         _ = stop.cancelled() => return,
                         _ = tokio::time::sleep(backoff) => {}
                     }
-                    backoff = (backoff * 2).min(StdDuration::from_secs(MAX_BACKOFF_SECS));
                     continue;
                 }
             }

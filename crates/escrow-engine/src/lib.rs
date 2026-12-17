@@ -16,6 +16,7 @@ pub mod error;
 pub mod indexer;
 pub mod jobs;
 pub mod ops;
+pub mod poll_monitor;
 pub mod ports;
 pub mod pulls;
 pub mod reconcile;
