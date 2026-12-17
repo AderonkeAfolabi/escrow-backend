@@ -18,8 +18,7 @@ pub mod jobs;
 pub mod ops;
 pub mod ports;
 pub mod pulls;
-// `reconcile` and `solvency` were merged against a ChainReader/Db API that does not exist in this tree
-// and do not compile; they are excluded here so the crate builds. Restore them once that API lands.
+pub mod reconcile;
 pub mod sync;
 pub mod webhook_guard;
 pub mod worker;
