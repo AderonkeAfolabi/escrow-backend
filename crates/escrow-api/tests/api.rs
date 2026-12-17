@@ -1803,3 +1803,29 @@ async fn large_bodies_are_refused(pool: PgPool) {
     assert!(r.status == StatusCode::PAYLOAD_TOO_LARGE || r.status == StatusCode::BAD_REQUEST, "{}", r.status);
     let _ = (bounties::get(&e.db.pool, 1).await, Duration::seconds(1));
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn a_top_up_is_built_only_for_the_maintainer_of_an_open_bounty(pool: PgPool) {
+    let e = env(pool.clone(), true, vec![]);
+    fund(&e, 4, 3).await;
+    let maintainer = signed_in(&e, 500, "maint", Some(seed::MAINTAINER_WALLET), false).await;
+    let other = signed_in(&e, 501, "other", Some("GOTHERWALLET"), false).await;
+    let path = "/bounties/4/top-up/build";
+    let body = || Some(json!({ "amount": "25000000" }));
+
+    let r = call(&e.app, Method::POST, path, &other.hdrs(true), body()).await;
+    assert_eq!((r.status, r.body["error"]["code"].clone()), (StatusCode::FORBIDDEN, json!("not_maintainer")));
+    for bad in ["0", "-5", "2.5"] {
+        let r = call(&e.app, Method::POST, path, &maintainer.hdrs(true), Some(json!({ "amount": bad }))).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    let ok = call(&e.app, Method::POST, path, &maintainer.hdrs(true), body()).await;
+    let xdr = format!("XDR[top_up:{}:4:25000000]", seed::MAINTAINER_WALLET);
+    assert_eq!((ok.status, ok.body["xdr"].as_str()), (StatusCode::OK, Some(xdr.as_str())));
+    assert_valid_until(&ok.body, e.txb.valid_until);
+
+    e.chain.set_status(4, BountyStatus::Released);
+    let closed = call(&e.app, Method::POST, path, &maintainer.hdrs(true), body()).await;
+    assert_eq!((closed.status, closed.body["error"]["code"].clone()), (StatusCode::CONFLICT, json!("not_open")));
+}

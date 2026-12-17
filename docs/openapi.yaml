@@ -342,6 +342,23 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '409': { $ref: '#/components/responses/Error' }
         '422': { $ref: '#/components/responses/Error' }
+  /bounties/{id}/top-up/build:
+    post:
+      tags: [Funding]
+      summary: Prepare the maintainer's `top_up` transaction
+      description: Adds funds to an open bounty. The contract enforces the ten top-up limit, the token limit and the refund window.
+      security: [{ sessionCookie: [], csrf: [] }]
+      parameters: [{ $ref: '#/components/parameters/BountyId' }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [amount], properties: { amount: { type: string, description: Positive amount in base units } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Xdr' } } } }
+        '400': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
   /admin/disputes:
     get:
       tags: [Admin]

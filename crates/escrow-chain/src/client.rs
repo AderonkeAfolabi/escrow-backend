@@ -300,6 +300,11 @@ impl TxBuilder for SorobanChain {
         self.prepare(maintainer, "refund", vec![scval::address(maintainer)?, scval::u64v(bounty_id)]).await
     }
 
+    async fn build_top_up(&self, maintainer: &str, bounty_id: u64, extra: i128) -> Result<BuiltTx, ChainError> {
+        let args = vec![scval::address(maintainer)?, scval::u64v(bounty_id), scval::i128v(extra)];
+        self.prepare(maintainer, "top_up", args).await
+    }
+
     async fn build_open_dispute(&self, arbiter: &str, bounty_id: u64) -> Result<BuiltTx, ChainError> {
         self.prepare(arbiter, "open_dispute", vec![scval::address(arbiter)?, scval::u64v(bounty_id)]).await
     }

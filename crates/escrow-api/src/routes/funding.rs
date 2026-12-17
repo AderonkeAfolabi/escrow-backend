@@ -178,3 +178,25 @@ pub async fn build_refund(
     let built = s.txb.build_refund(&b.maintainer, u64::try_from(b.id).unwrap_or(0)).await?;
     Ok(Json(prepared_tx(built, None)?))
 }
+
+#[derive(Deserialize)]
+pub struct TopUpBody {
+    /// Extra funds in base units, as a string like every other amount in this API.
+    amount: String,
+}
+
+pub async fn build_top_up(
+    State(s): State<AppState>,
+    Extension(ip): Extension<ClientIp>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    ApiJson(body): ApiJson<TopUpBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let b = maintainer_bounty(&s, &headers, &ip, &id).await?;
+    let extra = body.amount.parse::<i128>().ok().filter(|v| *v > 0);
+    let extra = extra.ok_or_else(|| ApiError::bad_request("amount must be a positive integer string in base units"))?;
+    require_open_on_chain(&s, b.id).await?;
+    // the contract enforces the top-up count, token limit and refund window itself
+    let built = s.txb.build_top_up(&b.maintainer, u64::try_from(b.id).unwrap_or(0), extra).await?;
+    Ok(Json(prepared_tx(built, None)?))
+}
