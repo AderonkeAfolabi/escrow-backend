@@ -17,7 +17,7 @@ use crate::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use escrow_chain::{ChainReader, ReleaseSigner};
-use escrow_db::{Db, Job, jobs, sessions, webhooks};
+use escrow_db::{Db, Job, audit, jobs, sessions, webhooks};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -233,6 +233,7 @@ pub async fn run_periodic(w: Arc<WorkerDeps>, stop: CancellationToken) {
                 }
             }
         }
+        Err(e) => Err(format!("verification error: {}", e)),
     }
 }
 

@@ -227,6 +227,15 @@ pub struct AuditEntry {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditVerificationResult {
+    pub verified_at: DateTime<Utc>,
+    pub status: String,
+    pub error_message: Option<String>,
+    pub details: serde_json::Value,
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct Job {
     pub id: i64,

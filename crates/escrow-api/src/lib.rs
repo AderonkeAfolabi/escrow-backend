@@ -112,6 +112,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/payouts/{id}/reconcile", post(admin::reconcile_payout))
         .route("/admin/status", get(admin::status))
         .route("/admin/audit", get(admin::list_audit))
+        .route("/admin/audit/verify", get(admin::verify_audit))
         .route("/admin/repos/{id}/ai-reviews", put(admin::set_ai_reviews))
         .route("/admin/audit/verify", get(admin::verify_audit))
         .route("/github/webhooks", post(webhook::receive).layer(DefaultBodyLimit::max(WEBHOOK_BODY_LIMIT)))

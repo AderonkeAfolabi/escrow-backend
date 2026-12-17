@@ -203,3 +203,36 @@ pub async fn verify<'e>(
 
     Ok(row.map(|(seq, id, reason)| BrokenLink { seq, id, reason }))
 }
+
+/// Store an audit chain verification result
+pub async fn store_verification_result<'e>(
+    ex: impl PgExecutor<'e>,
+    status: &str,
+    error_message: Option<&str>,
+    details: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO audit_verification_results (status, error_message, details)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(status)
+    .bind(error_message)
+    .bind(details)
+    .execute(ex)
+    .await
+    .map(|_| ())
+}
+
+/// Get the latest audit chain verification result
+pub async fn get_latest_verification<'e>(
+    ex: impl PgExecutor<'e>,
+) -> Result<Option<crate::models::AuditVerificationResult>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT verified_at, status, error_message, details
+         FROM audit_verification_results
+         ORDER BY verified_at DESC
+         LIMIT 1",
+    )
+    .fetch_optional(ex)
+    .await
+}
