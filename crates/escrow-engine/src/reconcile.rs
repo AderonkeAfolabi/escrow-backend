@@ -62,12 +62,46 @@ pub struct BountyReconciliation {
 /// Reconcile bounty state from the contract.
 /// This reads get_bounty(id) for each non-terminal bounty and updates the database.
 pub async fn reconcile_bounties(
-    _db: &Db,
-    _chain: &dyn ChainReader,
-    _dry_run: bool,
+    db: &Db,
+    chain: &dyn ChainReader,
+    dry_run: bool,
 ) -> Result<Vec<BountyReconciliation>, Box<dyn std::error::Error>> {
-    // TODO: Implement when Db.get_non_terminal_bounties and Db.update_bounty_from_chain are available
-    Ok(vec![])
+    use sqlx::Row;
+
+    let non_terminal_rows: Vec<(i64, String)> = sqlx::query("SELECT id, status FROM bounties WHERE status NOT IN ('RELEASED', 'REFUNDED', 'DISPUTED')")
+        .fetch_all(&db.pool)
+        .await?
+        .into_iter()
+        .map(|row| (row.get("id"), row.get("status")))
+        .collect();
+
+    let mut changes = Vec::new();
+    for (bounty_id, db_status) in non_terminal_rows {
+        let chain_bounty = chain.get_bounty(bounty_id as u64).await?;
+        let chain_status = chain_bounty.status.to_string();
+
+        if db_status != chain_status {
+            let mut change_details = vec![format!("chain status is {}", chain_status)];
+
+            if !dry_run {
+                sqlx::query("UPDATE bounties SET status = $1 WHERE id = $2")
+                    .bind(&chain_status)
+                    .bind(bounty_id)
+                    .execute(&db.pool)
+                    .await?;
+                change_details.push("applied to database".to_string());
+            }
+
+            changes.push(BountyReconciliation {
+                bounty_id,
+                before_status: db_status,
+                after_status: chain_status,
+                changes: change_details,
+            });
+        }
+    }
+
+    Ok(changes)
 }
 
 /// Record a reconciliation audit entry

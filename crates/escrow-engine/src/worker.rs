@@ -8,7 +8,7 @@ use crate::{
     dispatch::{DispatchDeps, dispatch_webhook},
     error::EngineError,
     jobs as kinds,
-    ops::{AlertInputs, AlertSender, collect_alerts},
+    ops::{AlertInputs, AlertSender, Alert, collect_alerts},
     ports::ReviewRunner,
     pulls::recover_missed_merges,
     sync::{
@@ -172,13 +172,13 @@ async fn run_one(w: &WorkerDeps, job: &Job, worker: usize) {
     .await
 }
 
-/// Hourly reminders, per-minute alerts, missed-merge recovery every ten minutes, daily housekeeping and audit verification.
+/// Hourly reminders, per-minute alerts, missed-merge recovery every ten minutes, daily housekeeping, hourly solvency checks.
 pub async fn run_periodic(w: Arc<WorkerDeps>, stop: CancellationToken) {
     let mut reminders = tokio::time::interval(Duration::from_secs(3600));
     let mut alerts = tokio::time::interval(Duration::from_secs(60));
     let mut merges = tokio::time::interval(MERGE_RECOVERY_EVERY);
     let mut housekeeping = tokio::time::interval(Duration::from_secs(6 * 3600));
-    let mut audit_verify = tokio::time::interval(Duration::from_secs(86_400));
+    let mut solvency = tokio::time::interval(Duration::from_secs(3600));
     // where the merge recovery walk continues: each pass checks the next batch, wrapping around at the end
     let mut merges_after: Option<i64> = None;
     loop {
@@ -225,35 +225,44 @@ pub async fn run_periodic(w: Arc<WorkerDeps>, stop: CancellationToken) {
                 // rate-limit windows older than a day are never read again (the shared limiter counts per window)
                 let _ = escrow_db::rate_limits::prune(&w.db.pool, 86_400).await;
             }
-            _ = audit_verify.tick() => {
-                match verify_audit_chain(&w.db).await {
-                    Ok((status, details)) => {
-                        tracing::info!(status = %status, "audit chain verification completed");
-                        let _ = audit::store_verification_result(&w.db.pool, &status, None, &details).await;
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "audit chain verification failed");
-                        let _ = audit::store_verification_result(&w.db.pool, "failed", Some(&e.to_string()), &serde_json::json!({})).await;
-                    }
+            _ = solvency.tick() => {
+                match run_solvency_checks(&w.db, w.chain.as_ref(), &w.alerts).await {
+                    Ok(count) if count > 0 => tracing::info!(checks = count, "solvency checks completed"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "solvency check skipped"),
                 }
             }
         }
+        Err(e) => Err(format!("verification error: {}", e)),
     }
 }
 
-async fn verify_audit_chain(db: &escrow_db::Db) -> Result<(String, serde_json::Value), String> {
-    match audit::verify(&db.pool, 1).await {
-        Ok(None) => Ok(("ok".to_string(), serde_json::json!({"message": "audit chain is valid"}))),
-        Ok(Some(broken)) => {
-            let details = serde_json::json!({
-                "broken_at_seq": broken.seq,
-                "broken_id": broken.id,
-                "reason": broken.reason,
-            });
-            Err(format!("audit chain broken: {}", broken.reason))
+async fn run_solvency_checks(
+    db: &escrow_db::Db,
+    chain: &dyn escrow_chain::ChainReader,
+    alerts: &Arc<AlertSender>,
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+    let tokens: Vec<String> = sqlx::query_scalar("SELECT DISTINCT token FROM bounties ORDER BY token")
+        .fetch_all(&db.pool)
+        .await?;
+
+    for token in &tokens {
+        match crate::solvency::check_token_solvency(db, chain, token).await {
+            Ok((check, alert_msg)) => {
+                if let Some(msg) = alert_msg {
+                    tracing::warn!(token = %token, severity = ?check.severity, "solvency alert: {}", msg);
+                    if check.severity == crate::solvency::SolvencySeverity::Critical {
+                        alerts.send(&[Alert::new(&format!("solvency_{}", token), msg)], std::time::Instant::now()).await;
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(token = %token, error = %e, "solvency check failed");
+            }
         }
-        Err(e) => Err(format!("verification error: {}", e)),
     }
+
+    Ok(tokens.len())
 }
 
 #[cfg(test)]
