@@ -29,7 +29,7 @@ use error::ApiError;
 use extract::ClientIp;
 use metrics::Metrics;
 use request_id::middleware as request_id_middleware;
-use routes::{admin, auth, funding, public, webhook};
+use routes::{admin, auth, funding, public, subscriptions, webhook};
 pub use state::{ApiConfig, AppState};
 use std::{net::SocketAddr, time::Instant};
 use tower_http::{cors::CorsLayer, request_id::RequestId, set_header::SetResponseHeaderLayer, trace::TraceLayer};
@@ -97,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         .route("/wallet", delete(auth::wallet_unlink))
         .route("/me/earnings", get(auth::my_earnings))
         .route("/me/funded", get(auth::my_funded))
+        .nest("/me/webhooks", subscriptions::router())
         .route("/intents/{id}", get(funding::get_intent))
         .route("/intents/{id}/build", post(funding::build_fund))
         .route("/tx/submit", post(funding::submit))
@@ -112,6 +113,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/status", get(admin::status))
         .route("/admin/audit", get(admin::list_audit))
         .route("/admin/repos/{id}/ai-reviews", put(admin::set_ai_reviews))
+        .route("/admin/audit/verify", get(admin::verify_audit))
         .route("/github/webhooks", post(webhook::receive).layer(DefaultBodyLimit::max(WEBHOOK_BODY_LIMIT)))
         .fallback(|| async { ApiError::not_found("route") })
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
