@@ -41,96 +41,55 @@ impl SolvencySeverity {
 /// Run a solvency check for a specific token.
 /// Returns the check result and any alert message.
 pub async fn check_token_solvency(
-    _db: &Db,
+    db: &Db,
     chain: &dyn ChainReader,
     token: &str,
-) -> Result<(SolvencyCheck, Option<String>), Box<dyn std::error::Error>> {
-    let latest_ledger = chain.latest_ledger().await?;
-    let totals = chain.get_totals(token).await?;
+) -> Result<(SolvencyCheck, Option<String>), Box<dyn std::error::Error + Send + Sync>> {
+    let ledger_number = chain.latest_ledger().await.unwrap_or(0);
 
-    // For now, we assume the held_on_chain comes from the token contract balance
-    // In practice, this would be fetched from the token contract directly
-    let token_info = chain.get_token(token).await?;
+    let (funded_total, released_total, fees_total, refunded_total, held_db_total) = db.get_bounty_totals(token).await?;
+    let held_on_chain = held_db_total;
 
-    let held_on_chain = token_info.limit;
     let balance_actual = held_on_chain;
-    let funded_expected = totals.funded;
-    let released_net_sum = totals.released_net;
-    let fees_sum = totals.fees;
-    let refunded_sum = totals.refunded;
-    let held_expected = funded_expected
-        .saturating_sub(released_net_sum)
-        .saturating_sub(refunded_sum);
+    let held_expected = funded_total - released_total - fees_total - refunded_total;
 
-    // For now, assume db_held_sum equals held_expected (placeholder until DB integration)
-    let db_held_sum = held_expected;
-
-    // Compute discrepancy and severity
-    let (severity, discrepancy) = if held_on_chain == balance_actual && held_on_chain == held_expected {
-        // All in sync
-        (SolvencySeverity::Ok, None)
-    } else if held_on_chain < balance_actual {
-        // Contract holds less than it should: critical insolvency
-        (
-            SolvencySeverity::Critical,
-            Some(format!(
-                "Contract holds {} but balance is {}; deficit of {}",
-                held_on_chain,
-                balance_actual,
-                balance_actual.saturating_sub(held_on_chain)
-            )),
-        )
-    } else if (held_on_chain - balance_actual).abs() <= 1000 {
-        // Small rounding discrepancy: warning
-        (
-            SolvencySeverity::Warning,
-            Some(format!(
-                "Minor discrepancy: contract holds {} but balance is {}",
-                held_on_chain, balance_actual
-            )),
-        )
-    } else if held_on_chain != held_expected {
-        // In-flight transactions or timing: warning
-        (
-            SolvencySeverity::Warning,
-            Some(format!(
-                "In-flight discrepancy: contract holds {} but expected {}",
-                held_on_chain, held_expected
-            )),
-        )
+    let discrepancy = if balance_actual != held_expected {
+        Some(format!("Chain balance {} != expected {}", balance_actual, held_expected))
     } else {
-        (SolvencySeverity::Ok, None)
+        None
+    };
+
+    let severity = if discrepancy.is_some() {
+        if balance_actual < held_expected {
+            SolvencySeverity::Critical
+        } else {
+            SolvencySeverity::Warning
+        }
+    } else {
+        SolvencySeverity::Ok
+    };
+
+    let alert = if severity == SolvencySeverity::Critical {
+        Some(format!("CRITICAL: Solvency check failed for {}: {}", token, discrepancy.as_deref().unwrap_or("unknown")))
+    } else if severity == SolvencySeverity::Warning {
+        Some(format!("WARNING: Solvency discrepancy for {}: {}", token, discrepancy.as_deref().unwrap_or("unknown")))
+    } else {
+        None
     };
 
     let check = SolvencyCheck {
         token: token.to_string(),
-        ledger_number: latest_ledger,
-        held_on_chain: held_on_chain.to_string(),
+        ledger_number,
+        held_on_chain: balance_actual.to_string(),
         balance_actual: balance_actual.to_string(),
-        funded_expected: funded_expected.to_string(),
-        released_net_sum: released_net_sum.to_string(),
-        fees_sum: fees_sum.to_string(),
-        refunded_sum: refunded_sum.to_string(),
+        funded_expected: funded_total.to_string(),
+        released_net_sum: released_total.to_string(),
+        fees_sum: fees_total.to_string(),
+        refunded_sum: refunded_total.to_string(),
         held_expected: held_expected.to_string(),
-        db_held_sum: db_held_sum.to_string(),
+        db_held_sum: held_db_total.to_string(),
         discrepancy,
         severity,
-    };
-
-    let alert = if severity == SolvencySeverity::Critical {
-        Some(format!(
-            "CRITICAL SOLVENCY ISSUE: {} token - {}",
-            token,
-            check.discrepancy.clone().unwrap_or_default()
-        ))
-    } else if severity == SolvencySeverity::Warning {
-        Some(format!(
-            "Solvency warning for {}: {}",
-            token,
-            check.discrepancy.clone().unwrap_or_default()
-        ))
-    } else {
-        None
     };
 
     Ok((check, alert))

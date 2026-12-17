@@ -63,6 +63,12 @@ enum Cmd {
     },
     /// Score the AI reviewer against the built-in cases
     Eval,
+    /// Verify the audit log hash chain
+    AuditVerify {
+        /// first sequence number to verify (1 for the whole table)
+        #[arg(long, default_value = "1")]
+        from_seq: i64,
+    },
     /// Probe the local API's /health endpoint; exit 0 when healthy (for container health checks)
     Healthcheck,
 }
@@ -132,6 +138,20 @@ async fn main() -> Result<()> {
         Cmd::Reindex { from_ledger } => run::reindex(runtime::connect(cfg, auto_migrate()).await?, from_ledger).await,
         Cmd::Reconcile { dry_run, apply, json } => run::reconcile(runtime::connect(cfg, auto_migrate()).await?, dry_run, apply, json).await,
         Cmd::Eval => run::eval(&cfg).await,
+        Cmd::AuditVerify { from_seq } => {
+            let rt = runtime::connect(cfg, auto_migrate()).await?;
+            match escrow_db::audit::verify(&rt.db.pool, from_seq).await {
+                Ok(None) => {
+                    println!("audit chain verified");
+                    Ok(())
+                }
+                Ok(Some(broken)) => {
+                    eprintln!("audit chain broken at seq {}: {} ({})", broken.seq, broken.id, broken.reason);
+                    std::process::exit(1);
+                }
+                Err(e) => Err(anyhow::anyhow!("audit verification failed: {}", e)),
+            }
+        }
         Cmd::Serve | Cmd::Worker | Cmd::All => {
             let rt = runtime::connect(cfg, auto_migrate()).await?;
             let stop = CancellationToken::new();
