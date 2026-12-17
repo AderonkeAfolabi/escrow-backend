@@ -43,7 +43,7 @@ pub async fn reconcile_bounties(
     db: &Db,
     chain: &dyn ChainReader,
     dry_run: bool,
-) -> Result<Vec<BountyReconciliation>, Box<dyn std::error::Error>> {
+) -> Result<Vec<BountyReconciliation>, Box<dyn std::error::Error + Send + Sync>> {
     let bounties = escrow_db::bounties::get_non_terminal(&db.pool).await?;
     let mut reconciliations = Vec::new();
 

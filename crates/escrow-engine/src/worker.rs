@@ -240,7 +240,7 @@ async fn run_solvency_checks(
     db: &escrow_db::Db,
     chain: &dyn escrow_chain::ChainReader,
     alerts: &Arc<AlertSender>,
-) -> Result<usize, Box<dyn std::error::Error>> {
+) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
     let tokens: Vec<String> = sqlx::query_scalar("SELECT DISTINCT token FROM bounties ORDER BY token")
         .fetch_all(&db.pool)
         .await?;

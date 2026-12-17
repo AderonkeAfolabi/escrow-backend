@@ -44,7 +44,7 @@ pub async fn check_token_solvency(
     db: &Db,
     chain: &dyn ChainReader,
     token: &str,
-) -> Result<(SolvencyCheck, Option<String>), Box<dyn std::error::Error>> {
+) -> Result<(SolvencyCheck, Option<String>), Box<dyn std::error::Error + Send + Sync>> {
     let ledger_number = chain.latest_ledger().await.unwrap_or(0);
 
     let (funded_total, released_total, fees_total, refunded_total, held_db_total) = db.get_bounty_totals(token).await?;
