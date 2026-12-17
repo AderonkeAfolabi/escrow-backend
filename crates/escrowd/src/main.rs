@@ -49,6 +49,18 @@ enum Cmd {
         #[arg(long)]
         from_ledger: u32,
     },
+    /// Compare database with chain on demand; optionally apply changes
+    Reconcile {
+        /// Show planned changes without applying them
+        #[arg(long)]
+        dry_run: bool,
+        /// Apply the changes to the database
+        #[arg(long)]
+        apply: bool,
+        /// Output changes as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Score the AI reviewer against the built-in cases
     Eval,
     /// Verify the audit log hash chain
@@ -124,6 +136,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Reindex { from_ledger } => run::reindex(runtime::connect(cfg, auto_migrate()).await?, from_ledger).await,
+        Cmd::Reconcile { dry_run, apply, json } => run::reconcile(runtime::connect(cfg, auto_migrate()).await?, dry_run, apply, json).await,
         Cmd::Eval => run::eval(&cfg).await,
         Cmd::AuditVerify { from_seq } => {
             let rt = runtime::connect(cfg, auto_migrate()).await?;

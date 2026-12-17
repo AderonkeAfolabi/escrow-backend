@@ -65,58 +65,43 @@ pub async fn reconcile_bounties(
     db: &Db,
     chain: &dyn ChainReader,
     dry_run: bool,
-) -> Result<Vec<BountyReconciliation>, Box<dyn std::error::Error + Send + Sync>> {
-    let bounties = escrow_db::bounties::get_non_terminal(&db.pool).await?;
-    let mut reconciliations = Vec::new();
+) -> Result<Vec<BountyReconciliation>, Box<dyn std::error::Error>> {
+    use sqlx::Row;
 
-    for bounty in bounties {
-        let chain_bounty = chain.get_bounty(bounty.id as u64).await?;
+    let non_terminal_rows: Vec<(i64, String)> = sqlx::query("SELECT id, status FROM bounties WHERE status NOT IN ('RELEASED', 'REFUNDED', 'DISPUTED')")
+        .fetch_all(&db.pool)
+        .await?
+        .into_iter()
+        .map(|row| (row.get("id"), row.get("status")))
+        .collect();
 
-        let mut changes = Vec::new();
-        let before_status = bounty.status.clone();
-        let mut after_status = before_status.clone();
+    let mut changes = Vec::new();
+    for (bounty_id, db_status) in non_terminal_rows {
+        let chain_bounty = chain.get_bounty(bounty_id as u64).await?;
+        let chain_status = chain_bounty.status.to_string();
 
-        let db_amount: i128 = bounty.amount.parse().unwrap_or(0);
-        if chain_bounty.amount != db_amount {
-            changes.push(format!("amount: {} -> {}", db_amount, chain_bounty.amount));
-        }
+        if db_status != chain_status {
+            let mut change_details = vec![format!("chain status is {}", chain_status)];
 
-        if chain_bounty.deadline != bounty.deadline.timestamp() as u64 {
-            changes.push(format!("deadline: {} -> {}", bounty.deadline.timestamp(), chain_bounty.deadline));
-        }
-
-        let chain_status = chain_bounty.status.as_str();
-
-        if chain_status != bounty.status {
-            changes.push(format!("status: {} -> {}", bounty.status, chain_status));
-            after_status = chain_status.to_string();
-        }
-
-        if !changes.is_empty() {
             if !dry_run {
-                escrow_db::bounties::update_from_chain(
-                    &db.pool,
-                    bounty.id,
-                    chain_status,
-                    if chain_bounty.amount != db_amount { Some(chain_bounty.amount) } else { None },
-                    if chain_bounty.deadline != bounty.deadline.timestamp() as u64 {
-                        DateTime::from_timestamp(chain_bounty.deadline as i64, 0)
-                    } else {
-                        None
-                    },
-                ).await?;
+                sqlx::query("UPDATE bounties SET status = $1 WHERE id = $2")
+                    .bind(&chain_status)
+                    .bind(bounty_id)
+                    .execute(&db.pool)
+                    .await?;
+                change_details.push("applied to database".to_string());
             }
 
-            reconciliations.push(BountyReconciliation {
-                bounty_id: bounty.id,
-                before_status,
-                after_status,
-                changes,
+            changes.push(BountyReconciliation {
+                bounty_id,
+                before_status: db_status,
+                after_status: chain_status,
+                changes: change_details,
             });
         }
     }
 
-    Ok(reconciliations)
+    Ok(changes)
 }
 
 /// Record a reconciliation audit entry
