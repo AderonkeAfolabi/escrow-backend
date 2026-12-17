@@ -3,7 +3,9 @@
 //! metadata range. This check is on the URL text. The delivery worker must also check the addresses a
 //! hostname resolves to at connect time (DNS rebinding), refuse redirects and cap response size.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+pub use self::resolver::ResolveError;
 
 /// Returns the reason a URL must not receive webhook deliveries, or `Ok(())` when it may.
 pub fn check_url(raw: &str) -> Result<(), String> {
@@ -70,6 +72,71 @@ fn is_public_v6(ip: &Ipv6Addr) -> bool {
         || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)) // 100::/64, discard
 }
 
+/// Resolves a hostname and checks that all addresses are public. Used by the delivery worker
+/// to prevent DNS rebinding attacks: the check at URL registration time ensures the domain
+/// name does not resolve to a private address *now*, but a compromised DNS server could
+/// return different addresses at connection time. This function enforces the same check at
+/// delivery time using a custom resolver so that both checks are on the same addresses.
+pub async fn check_resolved_addresses(
+    hostname: &str,
+    resolver: &dyn HostResolver,
+) -> Result<Vec<SocketAddr>, ResolveError> {
+    let addrs = resolver.resolve(hostname).await?;
+    if addrs.is_empty() {
+        return Err(ResolveError::NoAddresses);
+    }
+    for addr in &addrs {
+        if !is_public_ip(&addr.ip()) {
+            return Err(ResolveError::PrivateAddress(addr.ip()));
+        }
+    }
+    Ok(addrs)
+}
+
+pub mod resolver {
+    use std::net::SocketAddr;
+    use std::fmt;
+
+    #[derive(Debug, Clone)]
+    pub enum ResolveError {
+        NoAddresses,
+        PrivateAddress(std::net::IpAddr),
+        DnsError(String),
+    }
+
+    impl fmt::Display for ResolveError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                ResolveError::NoAddresses => write!(f, "hostname resolved to no addresses"),
+                ResolveError::PrivateAddress(ip) => write!(f, "hostname resolved to private address: {}", ip),
+                ResolveError::DnsError(e) => write!(f, "DNS resolution error: {}", e),
+            }
+        }
+    }
+
+    impl std::error::Error for ResolveError {}
+
+    #[async_trait::async_trait]
+    pub trait Resolver: Send + Sync {
+        async fn resolve(&self, hostname: &str) -> Result<Vec<SocketAddr>, ResolveError>;
+    }
+
+    /// System resolver using the standard library's DNS resolution
+    pub struct SystemResolver;
+
+    #[async_trait::async_trait]
+    impl Resolver for SystemResolver {
+        async fn resolve(&self, hostname: &str) -> Result<Vec<SocketAddr>, ResolveError> {
+            let resolved = tokio::net::lookup_host(format!("{}:443", hostname))
+                .await
+                .map_err(|e| ResolveError::DnsError(e.to_string()))?;
+            Ok(resolved.collect())
+        }
+    }
+}
+
+pub use resolver::Resolver as HostResolver;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +185,49 @@ mod tests {
             "https://[64:ff9b::a00:1]/hook",
         ] {
             assert!(check_url(url).is_err(), "{url} should be refused");
+        }
+    }
+
+    #[tokio::test]
+    async fn reject_private_resolved_addresses() {
+        use crate::webhook_guard::resolver::{Resolver, ResolveError};
+        use std::net::{SocketAddr, SocketAddrV4};
+
+        struct MockResolver {
+            should_return_private: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl Resolver for MockResolver {
+            async fn resolve(&self, _hostname: &str) -> Result<Vec<SocketAddr>, ResolveError> {
+                if self.should_return_private {
+                    Ok(vec![SocketAddr::V4(SocketAddrV4::new(
+                        "192.168.1.1".parse().unwrap(),
+                        443,
+                    ))])
+                } else {
+                    Ok(vec![SocketAddr::V4(SocketAddrV4::new(
+                        "8.8.8.8".parse().unwrap(),
+                        443,
+                    ))])
+                }
+            }
+        }
+
+        let public_resolver = MockResolver {
+            should_return_private: false,
+        };
+        let result = check_resolved_addresses("example.com", &public_resolver).await;
+        assert!(result.is_ok(), "should accept public addresses");
+
+        let private_resolver = MockResolver {
+            should_return_private: true,
+        };
+        let result = check_resolved_addresses("example.com", &private_resolver).await;
+        assert!(result.is_err(), "should reject private addresses");
+        match result {
+            Err(ResolveError::PrivateAddress(_)) => {}
+            _ => panic!("expected PrivateAddress error"),
         }
     }
 }

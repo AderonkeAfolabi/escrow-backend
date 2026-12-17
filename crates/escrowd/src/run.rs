@@ -83,6 +83,44 @@ pub async fn reindex(rt: Runtime, from_ledger: u32) -> Result<()> {
     Ok(())
 }
 
+pub async fn reconcile(rt: Runtime, dry_run: bool, apply: bool, json_output: bool) -> Result<()> {
+    if dry_run && apply {
+        anyhow::bail!("--dry-run and --apply are mutually exclusive");
+    }
+    let changes = escrow_engine::reconcile::reconcile_bounties(&rt.db, &rt.chain, dry_run || !apply)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&changes)?);
+    } else {
+        if changes.is_empty() {
+            println!("no changes required");
+        } else {
+            println!("Reconciliation plan: {} bounty(ies) with drift", changes.len());
+            for change in &changes {
+                println!("  bounty {}: {} → {}", change.bounty_id, change.before_status, change.after_status);
+                for c in &change.changes {
+                    println!("    - {}", c);
+                }
+            }
+        }
+    }
+
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    if apply {
+        escrow_engine::reconcile::record_reconciliation_audit(&rt.db, &changes, &format!("escrowd:reconcile")).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        println!("changes applied and recorded in audit log");
+        Ok(())
+    } else {
+        println!("dry-run only; use --apply to make changes");
+        std::process::exit(1);
+    }
+}
+
 pub async fn eval(cfg: &Config) -> Result<()> {
     let key = cfg.anthropic_api_key.as_deref().context("ANTHROPIC_API_KEY is not set")?;
     let model = AnthropicModel::with_timeout(key, &cfg.ai_model, Duration::from_secs(cfg.ai_timeout_secs));
