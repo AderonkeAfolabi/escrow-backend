@@ -28,6 +28,7 @@ Secrets never appear in logs or `Debug` output.
 | `TRUST_PROXY` | off | `1`/`true` only behind a reverse proxy you control: then `X-Forwarded-For` identifies callers for rate limiting. Left off, the header is ignored, so it cannot be used to dodge limits. |
 | `TRUST_PROXY_HOPS` | `1` | Number of trusted proxy hops to skip from the right of `X-Forwarded-For` when `TRUST_PROXY` is enabled (`1` when a single proxy like Caddy sits in front, `2` behind CDN + Caddy, etc.), preventing clients from spoofing the left-most entry. |
 | `METRICS_TOKEN` | none (public) | When set, `/metrics` needs `Authorization: Bearer <token>`. Left unset, `/metrics` is public to anyone who can reach the API and exposes bounty, payout and job counts; `doctor` warns. **Required on mainnet** (start-up error). |
+| `RATE_LIMIT_STORE` | `memory` | `memory` keeps request budgets per process; `postgres` shares them between API instances. |
 
 ## Stellar
 
@@ -59,6 +60,11 @@ Secrets never appear in logs or `Debug` output.
 |---|---|---|
 | `RELAYER_SECRET` | none | A funded `S…` secret key whose address is registered in the contract as the relayer. **Refused on mainnet** (start-up error): use a KMS-backed signer there. At worker start the address is compared with the contract's registered relayer; a mismatch disables automatic payouts and logs an error rather than burning attempts. |
 | `RELAYER_MIN_XLM_ALERT` | `50` | Alert when the relayer's balance drops below this. |
+| `RELAYER_CHANNEL_SECRETS` | none | Comma-separated `S…` keys of channel accounts that source releases, so several can be in flight. Needs `RELAYER_SECRET`; not supported on mainnet. |
+| `RELAYER_SIGNER` | `local` | `local` or `vault`. `vault` requires the three `VAULT_*` variables and no `RELAYER_SECRET`. It is validated at start-up, but the worker does not use the Vault signer yet. |
+| `VAULT_ADDR` | none | Vault server address, for `RELAYER_SIGNER=vault`. |
+| `VAULT_TRANSIT_KEY` | none | Name of the Vault Transit key. |
+| `VAULT_TOKEN` | none | Vault token. Secret. |
 | `RELAYER_CONFIRM_WAIT_SECS` | `60` | How long the relayer waits for a submitted release to confirm, in seconds. Must be `1`..=`120` (the submit-validity window). Raise on congested networks; tests use a few milliseconds. |
 | `ALERT_WEBHOOK_URL` | none | Receives `{ "text": "SkillEscrow: …" }` for each alert (Slack-compatible), each distinct message at most once an hour. **Must be a valid `https://` URL** (except on `STELLAR_NETWORK=local` where `http://` is accepted). Validated at start-up; malformed URLs cause a configuration error. |
 
@@ -70,6 +76,7 @@ Needs the GitHub App **and** a key; otherwise reviews are off. It never affects 
 |---|---|---|
 | `ANTHROPIC_API_KEY` | none | |
 | `AI_MODEL` | `claude-sonnet-5-5` | |
+| `AI_REPO_CONTEXT` | `off` | `basic` lets the reviewer read a few repository files beyond the diff. |
 | `AI_TIMEOUT_SECS` | `120` | HTTP timeout for Anthropic requests in seconds. Must be between `1` and `179` (strictly below the 180 s worker job lease). |
 | `AI_MAX_REVIEWS_PER_PR_PER_DAY` | `5` | Cost control. |
 | `AI_MAX_REVIEWS_PER_REPO_PER_DAY` | `50` | Cost control. |

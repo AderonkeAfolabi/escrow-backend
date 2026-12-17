@@ -200,12 +200,21 @@ pub fn parse_token_totals(v: &ScVal) -> Result<crate::types::TokenTotals, ChainE
     })
 }
 
-pub fn parse_token_info(v: &ScVal) -> Result<crate::types::TokenInfo, ChainError> {
+/// `get_token` returns `Option<TokenLimits>`: void when the token is not allowlisted.
+pub fn parse_token_info(v: &ScVal) -> Result<Option<crate::types::TokenInfo>, ChainError> {
+    if matches!(v, ScVal::Void) {
+        return Ok(None);
+    }
     let f = scval::Fields::of(v)?;
-    Ok(crate::types::TokenInfo {
-        token: f.address("token")?,
-        limit: f.i128("limit")?,
-    })
+    Ok(Some(crate::types::TokenInfo {
+        min_amount: f.i128("min_amount")?,
+        max_amount: f.i128("max_amount")?,
+        // contracts deployed before per-token fees have no such field
+        fee_bps: match f.get("fee_bps").ok() {
+            None | Some(ScVal::Void) => None,
+            Some(v) => Some(scval::read_u32(v)?),
+        },
+    }))
 }
 
 #[async_trait]
@@ -227,7 +236,7 @@ impl ChainReader for SorobanChain {
         parse_token_totals(&self.read("get_totals", vec![scval::address(token)?]).await?)
     }
 
-    async fn get_token(&self, token: &str) -> Result<crate::types::TokenInfo, ChainError> {
+    async fn get_token(&self, token: &str) -> Result<Option<crate::types::TokenInfo>, ChainError> {
         parse_token_info(&self.read("get_token", vec![scval::address(token)?]).await?)
     }
 
@@ -328,7 +337,19 @@ pub fn page_ledger(p: &EventsPage) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::ChainError;
+    use super::{ChainError, ScVal, parse_token_info, scval};
+    use crate::types::TokenInfo;
+
+    #[test]
+    fn get_token_decodes_the_contracts_optional_limits() {
+        assert_eq!(parse_token_info(&ScVal::Void).unwrap(), None);
+        for (fee, expected) in [(ScVal::Void, None), (scval::u32v(250), Some(250))] {
+            let v = scval::map_of(vec![("fee_bps", fee), ("max_amount", scval::i128v(9)), ("min_amount", scval::i128v(1))]);
+            assert_eq!(parse_token_info(&v).unwrap(), Some(TokenInfo { min_amount: 1, max_amount: 9, fee_bps: expected }));
+        }
+        let older = scval::map_of(vec![("max_amount", scval::i128v(9)), ("min_amount", scval::i128v(1))]);
+        assert_eq!(parse_token_info(&older).unwrap().unwrap().fee_bps, None);
+    }
 
     #[test]
     fn busy_error_is_transient() {

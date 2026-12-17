@@ -5,6 +5,7 @@
 //!   escrowd worker   indexer, relayer, job queue, reminders, alerts
 //!   escrowd all      both in one process (the simple single-host deployment)
 //!   escrowd doctor   check configuration and every dependency, with fixes
+//!   escrowd config   print the effective configuration, secrets redacted
 //!   escrowd migrate  apply database migrations
 //!   escrowd reindex  rebuild state from the chain
 //!   escrowd eval     score the AI reviewer against known cases (needs ANTHROPIC_API_KEY)
@@ -38,6 +39,12 @@ enum Cmd {
     /// Check configuration and dependencies; exits non-zero on a hard failure
     Doctor {
         /// Output check results as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the effective configuration with secrets redacted
+    Config {
+        /// Output as JSON
         #[arg(long)]
         json: bool,
     },
@@ -112,7 +119,7 @@ async fn main() -> Result<()> {
     if matches!(cli.cmd, Cmd::Healthcheck) {
         return healthcheck();
     }
-    init_logging(matches!(cli.cmd, Cmd::Doctor { json: true }));
+    init_logging(matches!(cli.cmd, Cmd::Doctor { json: true } | Cmd::Config { json: true }));
     // fail fast with every problem listed, before touching the network
     let cfg = Config::from_env().map_err(|e| anyhow::anyhow!("{e}"))?;
 
@@ -124,6 +131,7 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Healthcheck => unreachable!("handled before the configuration is loaded"),
         Cmd::Doctor { json } => doctor::run(cfg, json).await,
+        Cmd::Config { json } => print_config(&cfg, json),
         Cmd::Migrate => {
             runtime::connect(cfg, true).await?;
             println!("migrations applied");
@@ -167,6 +175,18 @@ async fn main() -> Result<()> {
             }
         }
     }
+}
+
+fn print_config(cfg: &Config, json: bool) -> Result<()> {
+    let fields = cfg.redacted();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&fields)?);
+    } else {
+        for (name, value) in &fields {
+            println!("{name} = {value}");
+        }
+    }
+    Ok(())
 }
 
 /// A dependency-free HTTP probe: the runtime image has no curl. Reads PORT from the environment like the server does.

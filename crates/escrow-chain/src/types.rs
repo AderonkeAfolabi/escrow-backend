@@ -10,11 +10,13 @@ pub struct TokenTotals {
     pub refunded: i128,
 }
 
-/// Per-token info: limits and balance.
+/// The contract's `TokenLimits` for an allowlisted token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TokenInfo {
-    pub token: String,
-    pub limit: i128,
+    pub min_amount: i128,
+    pub max_amount: i128,
+    /// overrides the contract-wide fee when set
+    pub fee_bps: Option<u32>,
 }
 
 /// The contract's `Bounty`, as read from the chain. Money decisions use this, never the database.

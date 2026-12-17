@@ -71,8 +71,8 @@ impl ChainReader for FakeChain {
             refunded: 100_000_000,
         })
     }
-    async fn get_token(&self, token: &str) -> Result<TokenInfo, ChainError> {
-        Ok(TokenInfo { token: token.into(), limit: 10_000_000_000 })
+    async fn get_token(&self, _token: &str) -> Result<Option<TokenInfo>, ChainError> {
+        Ok(Some(TokenInfo { min_amount: 1, max_amount: 10_000_000_000, fee_bps: None }))
     }
     async fn get_oldest_ledger(&self) -> Result<u32, ChainError> {
         Ok(1000)

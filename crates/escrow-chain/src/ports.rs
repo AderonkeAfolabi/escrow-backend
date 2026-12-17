@@ -15,8 +15,8 @@ pub trait ChainReader: Send + Sync {
     async fn latest_ledger(&self) -> Result<u32, ChainError>;
     /// Get per-token accounting totals (funded, released, fees, refunded).
     async fn get_totals(&self, token: &str) -> Result<TokenTotals, ChainError>;
-    /// Get per-token info (token address and limit).
-    async fn get_token(&self, token: &str) -> Result<TokenInfo, ChainError>;
+    /// Deposit limits for a token, or `None` when the contract does not allowlist it.
+    async fn get_token(&self, token: &str) -> Result<Option<TokenInfo>, ChainError>;
     /// Get the oldest ledger retained by the RPC (for gap detection).
     async fn get_oldest_ledger(&self) -> Result<u32, ChainError>;
 }

@@ -664,3 +664,20 @@ async fn oauth_failures_are_distinguished() {
     let dead = OAuthClient::with_bases("c", "s", "http://127.0.0.1:1", "http://127.0.0.1:1");
     assert_eq!(dead.exchange_code("x", "u", "v").await, Err(OAuthError::Unavailable));
 }
+
+#[tokio::test]
+async fn app_info_is_read_with_the_app_jwt_and_reports_slug_and_permissions() {
+    let fake = Fake::start(|_| (200, json!({ "slug": "skillescrow", "permissions": { "issues": "write", "metadata": "read" } }))).await;
+    let app = fake.client().app().await.unwrap();
+    assert_eq!(app.slug, "skillescrow");
+    assert_eq!(app.permissions["issues"], "write");
+    let seen = fake.seen();
+    assert_eq!((seen.len(), seen[0].method.as_str(), seen[0].path.as_str()), (1, "GET", "/app"));
+    assert_eq!(seen[0].auth.matches('.').count(), 2, "a JWT, not an installation token");
+}
+
+#[tokio::test]
+async fn a_rejected_app_jwt_is_an_error() {
+    let fake = Fake::start(|_| (401, json!({ "message": "bad credentials" }))).await;
+    assert_eq!(fake.client().app().await.unwrap_err().status(), Some(401));
+}

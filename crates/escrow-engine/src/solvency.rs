@@ -121,8 +121,8 @@ mod tests {
         async fn get_totals(&self, _token: &str) -> Result<TokenTotals, ChainError> {
             Ok(self.totals.clone())
         }
-        async fn get_token(&self, _token: &str) -> Result<TokenInfo, ChainError> {
-            Ok(self.token_info.clone())
+        async fn get_token(&self, _token: &str) -> Result<Option<TokenInfo>, ChainError> {
+            Ok(Some(self.token_info.clone()))
         }
         async fn get_oldest_ledger(&self) -> Result<u32, ChainError> {
             Ok(self.ledger - 100)
