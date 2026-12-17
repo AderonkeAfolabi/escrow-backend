@@ -1,7 +1,11 @@
 //! Prometheus text metrics: in-process counters for what this API handled, plus gauges read from the database.
 
 use escrow_chain::rpc::{LATENCY_BUCKETS_MS, SERIES_ERROR, SERIES_SUCCESS, SERIES_SUM_MICROS, bucket_series};
-use escrow_db::{Db, rpc_metrics};
+use escrow_db::{
+    Db,
+    job_metrics::{self, Outcome},
+    rpc_metrics,
+};
 use escrow_engine::ops::flush_rpc_metrics;
 use std::{
     collections::{BTreeMap, HashMap},
@@ -77,6 +81,19 @@ impl Metrics {
                 Vec::new()
             }
         };
+        let dead_jobs = match by("SELECT kind, count(*) FROM jobs WHERE status = 'dead' GROUP BY kind", "kind").await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, query = "dead_jobs", "metrics database query failed");
+                db_ok = false;
+                Vec::new()
+            }
+        };
+        let job_runs = job_metrics::all(&db.pool).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, query = "job_metrics", "metrics database query failed");
+            db_ok = false;
+            Vec::new()
+        });
         let lag = match sqlx::query_scalar("SELECT ledger FROM indexer_cursors WHERE id = 'bounty_escrow'").fetch_optional(&db.pool).await {
             Ok(lag) => lag,
             Err(e) => {
@@ -104,6 +121,7 @@ impl Metrics {
         gauge("skillescrow_bounties", "Bounties by status", bounties);
         gauge("skillescrow_payouts", "Payouts by status", payouts);
         gauge("skillescrow_jobs", "Background jobs by status", jobs);
+        gauge("skillescrow_dead_jobs", "Dead background jobs by kind", dead_jobs);
         gauge(
             "skillescrow_indexer_ledger",
             "Last ledger the indexer has reached",
@@ -125,6 +143,7 @@ impl Metrics {
 
         gauge("skillescrow_metrics_db_up", "Whether the metrics database queries succeeded", vec![(String::new(), i64::from(db_ok))]);
         render_rpc(&mut out, &rpc);
+        render_jobs(&mut out, &job_runs);
         out
     }
 }
@@ -159,6 +178,45 @@ fn render_rpc(out: &mut String, rows: &[rpc_metrics::Row]) {
     }
 }
 
+/// Job run time by kind and outcome, and retries by kind. `O(r log r)` in the number of rows.
+fn render_jobs(out: &mut String, rows: &[job_metrics::Row]) {
+    const RETRIES: &str = "skillescrow_job_retries_total";
+    const DURATION: &str = "skillescrow_job_duration_seconds";
+    let mut kinds: BTreeMap<&str, HashMap<(&str, &str), i64>> = BTreeMap::new();
+    for (kind, outcome, series, value) in rows {
+        kinds.entry(kind).or_default().insert((outcome, series), *value);
+    }
+    let buckets = job_metrics::BUCKETS_MS.map(|ms| (ms as f64 / 1000.0, job_metrics::bucket_series(ms)));
+    let count_of = |m: &HashMap<(&str, &str), i64>, outcome: &str| -> i64 {
+        let finite = buckets.iter().map(|(_, series)| series.as_str());
+        finite.chain([job_metrics::SERIES_OVERFLOW]).filter_map(|series| m.get(&(outcome, series))).sum()
+    };
+
+    let _ = writeln!(out, "# HELP {RETRIES} Job runs that failed and were queued again, by kind\n# TYPE {RETRIES} counter");
+    for (kind, m) in &kinds {
+        let _ = writeln!(out, "{RETRIES}{{kind=\"{kind}\"}} {}", count_of(m, Outcome::Retry.as_str()));
+    }
+    let _ = writeln!(out, "# HELP {DURATION} Job run time by kind and outcome\n# TYPE {DURATION} histogram");
+    for (kind, m) in &kinds {
+        for outcome in Outcome::ALL.map(Outcome::as_str) {
+            let count = count_of(m, outcome);
+            if count == 0 {
+                continue;
+            }
+            let labels = format!("kind=\"{kind}\",outcome=\"{outcome}\"");
+            let mut cumulative = 0;
+            for (le, series) in &buckets {
+                cumulative += m.get(&(outcome, series.as_str())).copied().unwrap_or(0);
+                let _ = writeln!(out, "{DURATION}_bucket{{{labels},le=\"{le}\"}} {cumulative}");
+            }
+            let sum = m.get(&(outcome, job_metrics::SERIES_SUM_MICROS)).copied().unwrap_or(0);
+            let _ = writeln!(out, "{DURATION}_bucket{{{labels},le=\"+Inf\"}} {count}");
+            let _ = writeln!(out, "{DURATION}_sum{{{labels}}} {}", sum as f64 / 1e6);
+            let _ = writeln!(out, "{DURATION}_count{{{labels}}} {count}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,6 +238,32 @@ mod tests {
         ] {
             assert!(out.contains(line), "missing {line} in:\n{out}");
         }
+    }
+
+    #[test]
+    fn job_runs_render_as_a_histogram_per_kind_and_outcome() {
+        let row = |outcome: &str, series: &str, v: i64| ("review".to_string(), outcome.to_string(), series.to_string(), v);
+        let mut out = String::new();
+        render_jobs(
+            &mut out,
+            &[
+                row("success", "le_500", 2),
+                row("success", job_metrics::SERIES_OVERFLOW, 1),
+                row("success", job_metrics::SERIES_SUM_MICROS, 400_500_000),
+                row("retry", "le_100", 4),
+            ],
+        );
+        for line in [
+            "skillescrow_job_retries_total{kind=\"review\"} 4",
+            "skillescrow_job_duration_seconds_bucket{kind=\"review\",outcome=\"success\",le=\"0.1\"} 0",
+            "skillescrow_job_duration_seconds_bucket{kind=\"review\",outcome=\"success\",le=\"300\"} 2",
+            "skillescrow_job_duration_seconds_bucket{kind=\"review\",outcome=\"success\",le=\"+Inf\"} 3",
+            "skillescrow_job_duration_seconds_sum{kind=\"review\",outcome=\"success\"} 400.5",
+            "skillescrow_job_duration_seconds_count{kind=\"review\",outcome=\"retry\"} 4",
+        ] {
+            assert!(out.contains(line), "missing {line} in:\n{out}");
+        }
+        assert!(!out.contains("outcome=\"dead\""), "an outcome that never happened has no series");
     }
 
     #[tokio::test]

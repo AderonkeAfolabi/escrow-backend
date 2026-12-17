@@ -10,9 +10,11 @@ Secrets never appear in logs or `Debug` output.
 |---|---|
 | `DATABASE_URL` | PostgreSQL URL. Prisma-style `?schema=public` suffixes are fine. |
 | `BOUNTY_CONTRACT_ID` | The deployed escrow contract, `C…` (56 chars). |
-| `SESSION_SECRET` | ≥ 32 chars. Signs the OAuth state cookie. `openssl rand -hex 32`. |
-| `CSRF_SECRET` | ≥ 32 chars. Binds CSRF tokens to sessions. |
+| `SESSION_SECRET` | ≥ 32 chars. Signs the OAuth state cookie. `openssl rand -hex 32`. Must differ from `CSRF_SECRET` (see below). |
+| `CSRF_SECRET` | ≥ 32 chars. Binds CSRF tokens to sessions. Must differ from `SESSION_SECRET` (see below). |
 | `GITHUB_WEBHOOK_SECRET` | ≥ 8 chars (≥ 32 recommended). Must equal the secret set on the GitHub App. **Deprecation:** Secrets shorter than 32 characters produce a warning and will become a hard error in a future release. Generate with `openssl rand -hex 32`. |
+
+**Use a different value for every secret.** Start-up fails if `CSRF_SECRET` equals `SESSION_SECRET`, or if `METRICS_TOKEN` equals `GITHUB_WEBHOOK_SECRET`. Each protects something different, so sharing a value means one leak breaks both. The CSRF token is derived from a secret that is meant to be independent of session handling, and the metrics token is sent with every scrape and stored in the monitoring system, which must not thereby be able to forge GitHub webhooks.
 
 ## Server and database
 
@@ -20,14 +22,14 @@ Secrets never appear in logs or `Debug` output.
 |---|---|---|
 | `PORT` | `3001` | |
 | `LOG_LEVEL` | `info` | Any `tracing` filter, e.g. `info,escrow_engine=debug`. `RUST_LOG` takes precedence. |
-| `LOG_FORMAT` | pretty | `json` for log shippers. The container image defaults to `json`. |
+| `LOG_FORMAT` | `text` | `text` or `json` (for log shippers); any other value is a start-up error. `doctor` prints the effective value. The container image defaults to `json`. |
 | `DB_MAX_CONNECTIONS` | `10` | Maximum number of connections in the pool. **Recommendation:** Set to at least `5 + (WORKER_CONCURRENCY × 2)` to avoid starvation under load. `doctor` warns when below the recommended minimum. |
 | `AUTO_MIGRATE` | `true` | Apply migrations when `serve`/`worker`/`all` start. Set `false` to run `escrowd migrate` yourself. |
 | `API_PUBLIC_URL` | `http://localhost:3001` | Where browsers and GitHub reach the API. **Must be `https://` on mainnet** (enforced at start-up): it decides whether cookies are `Secure`, and is the OAuth callback base (`{API_PUBLIC_URL}/auth/callback`). Testnet and local accept `http://`. |
 | `WEB_PUBLIC_URL` | `http://localhost:3000` | The web app. The only CORS origin; where sign-in returns to; used in links the bot posts. **Must be `https://` on mainnet** (enforced at start-up). Testnet and local accept `http://`. |
 | `TRUST_PROXY` | off | `1`/`true` only behind a reverse proxy you control: then `X-Forwarded-For` identifies callers for rate limiting. Left off, the header is ignored, so it cannot be used to dodge limits. |
 | `TRUST_PROXY_HOPS` | `1` | Number of trusted proxy hops to skip from the right of `X-Forwarded-For` when `TRUST_PROXY` is enabled (`1` when a single proxy like Caddy sits in front, `2` behind CDN + Caddy, etc.), preventing clients from spoofing the left-most entry. |
-| `METRICS_TOKEN` | none (public) | When set, `/metrics` needs `Authorization: Bearer <token>`. Left unset, `/metrics` is public to anyone who can reach the API and exposes bounty, payout and job counts; `doctor` warns. **Required on mainnet** (start-up error). |
+| `METRICS_TOKEN` | none (public) | When set, `/metrics` needs `Authorization: Bearer <token>`. Left unset, `/metrics` is public to anyone who can reach the API and exposes bounty, payout and job counts; `doctor` warns. **Required on mainnet** (start-up error). Must differ from `GITHUB_WEBHOOK_SECRET`. |
 | `RATE_LIMIT_STORE` | `memory` | `memory` keeps request budgets per process; `postgres` shares them between API instances. |
 
 ## Stellar
@@ -82,8 +84,8 @@ Needs the GitHub App **and** a key; otherwise reviews are off. It never affects 
 | `AI_MAX_REVIEWS_PER_REPO_PER_DAY` | `50` | Cost control. |
 | `AI_PRICE_INPUT_PER_MTOK` | `3.0` | Cost in USD per million input tokens. Used to compute spend per review and enforce budgets. |
 | `AI_PRICE_OUTPUT_PER_MTOK` | `15.0` | Cost in USD per million output tokens. Used to compute spend per review and enforce budgets. |
-| `AI_DAILY_BUDGET_USD` | none | Optional daily spend limit in USD. When reached, reviews are skipped for the rest of the day and a comment is posted once per PR. |
-| `AI_MONTHLY_BUDGET_USD` | none | Optional monthly spend limit in USD. Tracked alongside daily limit. |
+| `AI_DAILY_BUDGET_USD` | none | Optional daily spend limit in USD. When reached, reviews are skipped for the rest of the day and a comment is posted once per PR. A finite number, `0` or more; anything else is a start-up error. |
+| `AI_MONTHLY_BUDGET_USD` | none | Optional monthly spend limit in USD. Tracked alongside daily limit. Same format, and not smaller than `AI_DAILY_BUDGET_USD` when both are set. |
 | `REVIEW_DEBOUNCE_SECS` | `300` | Quiet period after a push before reviewing, so a burst costs one review. `0`–`3600` seconds. |
 
 ## Worker

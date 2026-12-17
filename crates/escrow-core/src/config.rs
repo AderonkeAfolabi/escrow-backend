@@ -33,6 +33,7 @@ pub const ENV_VARS: &[&str] = &[
     "MAX_DAYS",
     "PORT",
     "LOG_LEVEL",
+    "LOG_FORMAT",
     "DATABASE_URL",
     "DB_MAX_CONNECTIONS",
     "WORKER_CONCURRENCY",
@@ -96,6 +97,34 @@ impl FromStr for Network {
     }
 }
 
+/// How log lines are written (`LOG_FORMAT`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LogFormat {
+    #[default]
+    Text,
+    Json,
+}
+
+impl LogFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
+
+impl FromStr for LogFormat {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GithubAppConfig {
     pub app_id: String,
@@ -115,6 +144,7 @@ impl fmt::Debug for GithubAppConfig {
 #[derive(Clone)]
 pub struct Config {
     pub log_level: String,
+    pub log_format: LogFormat,
     pub port: u16,
     pub database_url: String,
     pub network: Network,
@@ -268,6 +298,24 @@ impl<'a> Reader<'a> {
                 self.errors.push(format!("{k}: `{v}` is not a valid number"));
                 None
             }
+        }
+    }
+    /// An optional spending limit. A typo must not read as "no limit", so anything that is not a
+    /// finite, non-negative number is an error.
+    fn optional_budget(&mut self, k: &str) -> Option<f64> {
+        let v: f64 = self.optional_number(k)?;
+        // `f64::from_str` accepts `nan` and `inf`, and overflows such as `1e999` become infinite
+        if v.is_finite() && v >= 0.0 {
+            return Some(v);
+        }
+        self.errors.push(format!("{k}: must be a finite number, 0 or more"));
+        None
+    }
+    /// Two secrets with different jobs must not share a value: whoever learns one would hold both.
+    /// The values are never put in the message.
+    fn distinct(&mut self, (a, a_value): (&str, &str), (b, b_value): (&str, &str)) {
+        if !a_value.is_empty() && a_value == b_value {
+            self.errors.push(format!("{b}: must differ from {a}"));
         }
     }
     fn url(&mut self, k: &str, default: Option<&str>) -> String {
@@ -571,13 +619,32 @@ impl Config {
             r.errors.push(format!("LOG_LEVEL: '{}' is not a valid log level (use error, warn, info, debug, trace, or module=level)", log_level));
         }
 
+        let log_format = r.string("LOG_FORMAT", LogFormat::Text.as_str()).parse().unwrap_or_else(|()| {
+            r.errors.push("LOG_FORMAT: must be `text` or `json`".into());
+            LogFormat::default()
+        });
+
         let metrics_token = r.optional("METRICS_TOKEN");
         if network == Network::Mainnet && metrics_token.is_none() {
             r.errors.push("METRICS_TOKEN: required on mainnet (/metrics would be public)".into());
         }
 
+        let session_secret = r.secret_min("SESSION_SECRET", 32);
+        let csrf_secret = r.secret_min("CSRF_SECRET", 32);
+        r.distinct(("SESSION_SECRET", &session_secret), ("CSRF_SECRET", &csrf_secret));
+        r.distinct(("GITHUB_WEBHOOK_SECRET", &webhook_secret), ("METRICS_TOKEN", metrics_token.as_deref().unwrap_or_default()));
+
+        let ai_daily_budget_usd = r.optional_budget("AI_DAILY_BUDGET_USD");
+        let ai_monthly_budget_usd = r.optional_budget("AI_MONTHLY_BUDGET_USD");
+        if let (Some(daily), Some(monthly)) = (ai_daily_budget_usd, ai_monthly_budget_usd)
+            && monthly < daily
+        {
+            r.errors.push("AI_MONTHLY_BUDGET_USD: must not be smaller than AI_DAILY_BUDGET_USD".into());
+        }
+
         let cfg = Config {
             log_level,
+            log_format,
             port: r.number("PORT", 3001u16),
             database_url: r.required("DATABASE_URL"),
             network,
@@ -586,8 +653,8 @@ impl Config {
             contract_id,
             api_public_url,
             web_public_url,
-            session_secret: r.secret_min("SESSION_SECRET", 32),
-            csrf_secret: r.secret_min("CSRF_SECRET", 32),
+            session_secret,
+            csrf_secret,
             webhook_secret,
             github,
             admin_github_ids,
@@ -599,8 +666,8 @@ impl Config {
             ai_repo_context,
             ai_price_input_per_mtok: ai_price_input,
             ai_price_output_per_mtok: ai_price_output,
-            ai_daily_budget_usd: r.optional("AI_DAILY_BUDGET_USD").and_then(|v| v.parse::<f64>().ok()),
-            ai_monthly_budget_usd: r.optional("AI_MONTHLY_BUDGET_USD").and_then(|v| v.parse::<f64>().ok()),
+            ai_daily_budget_usd,
+            ai_monthly_budget_usd,
             explorer_tx_template: r.string("EXPLORER_TX_URL_TEMPLATE", default_explorer),
             relayer_secret,
             relayer_channel_secrets,
@@ -644,6 +711,7 @@ impl Config {
     pub fn redacted(&self) -> Map<String, Value> {
         let Self {
             log_level,
+            log_format,
             port,
             database_url,
             network,
@@ -708,6 +776,7 @@ impl Config {
         let secret = |v: &Option<String>| v.as_deref().map(mask);
         [
             ("log_level", json!(log_level)),
+            ("log_format", json!(log_format.as_str())),
             ("port", json!(port)),
             ("database_url", json!(mask(database_url))),
             ("network", json!(format!("{network:?}").to_lowercase())),
@@ -812,6 +881,55 @@ mod tests {
         let mut m = base();
         m.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         m
+    }
+
+    fn errors(extra: &[(&str, &str)]) -> Vec<String> {
+        Config::from_map(&with(extra)).map_or_else(|e| e.0, |_| vec![])
+    }
+
+    #[test]
+    fn session_and_csrf_secrets_must_differ() {
+        let same = "x".repeat(32);
+        let found = errors(&[("SESSION_SECRET", &same), ("CSRF_SECRET", &same)]);
+        assert_eq!(found, ["CSRF_SECRET: must differ from SESSION_SECRET"]);
+        // surrounding whitespace is trimmed, so it cannot be used to slip past the check
+        let padded = format!(" {same} ");
+        assert_eq!(errors(&[("SESSION_SECRET", &same), ("CSRF_SECRET", &padded)]), found);
+    }
+
+    #[test]
+    fn metrics_token_and_webhook_secret_must_differ() {
+        let found = errors(&[("METRICS_TOKEN", "whsec-1234")]);
+        assert_eq!(found, ["METRICS_TOKEN: must differ from GITHUB_WEBHOOK_SECRET"]);
+    }
+
+    #[test]
+    fn ai_budgets_reject_unparseable_negative_and_non_finite_values() {
+        for key in ["AI_DAILY_BUDGET_USD", "AI_MONTHLY_BUDGET_USD"] {
+            for bad in ["5O", "$5", "-1", "-0.01", "nan", "NaN", "inf", "-infinity", "1e999"] {
+                let found = errors(&[(key, bad)]);
+                assert!(found.len() == 1 && found[0].starts_with(key), "{key}={bad}: {found:?}");
+            }
+            assert!(errors(&[(key, "0")]).is_empty(), "{key}=0 is a valid limit");
+        }
+    }
+
+    #[test]
+    fn ai_monthly_budget_must_not_be_below_the_daily_budget() {
+        let budgets = |daily, monthly| errors(&[("AI_DAILY_BUDGET_USD", daily), ("AI_MONTHLY_BUDGET_USD", monthly)]);
+        assert_eq!(budgets("10", "9.99"), ["AI_MONTHLY_BUDGET_USD: must not be smaller than AI_DAILY_BUDGET_USD"]);
+        assert!(budgets("10", "10").is_empty());
+    }
+
+    #[test]
+    fn log_format_is_text_or_json() {
+        assert_eq!(Config::from_map(&base()).unwrap().log_format, LogFormat::Text);
+        for (value, format) in [("text", LogFormat::Text), ("json", LogFormat::Json)] {
+            assert_eq!(Config::from_map(&with(&[("LOG_FORMAT", value)])).unwrap().log_format, format);
+        }
+        for bad in ["jsno", "JSON", "pretty"] {
+            assert_eq!(errors(&[("LOG_FORMAT", bad)]), ["LOG_FORMAT: must be `text` or `json`"], "{bad}");
+        }
     }
 
     #[test]

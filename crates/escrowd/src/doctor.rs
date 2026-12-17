@@ -158,6 +158,7 @@ pub async fn run(cfg: Config, as_json: bool) -> Result<()> {
     let mut r = Report::new();
     r.ok("configuration", format!("valid ({:?}, contract {}…)", cfg.network, &cfg.contract_id[..8]));
     r.ok("log level", cfg.log_level.to_string());
+    r.ok("log format", cfg.log_format.as_str());
     check_metrics(&mut r, cfg.metrics_token.as_deref());
 
     // Show configuration warnings

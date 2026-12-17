@@ -17,8 +17,15 @@ use crate::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use escrow_chain::{ChainReader, ReleaseSigner};
-use escrow_db::{Db, Job, audit, jobs, sessions, webhooks};
-use std::{sync::Arc, time::Duration};
+use escrow_db::{
+    Db, Job, audit,
+    job_metrics::{self, Outcome},
+    jobs, sessions, webhooks,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -171,12 +178,16 @@ async fn run_one(w: &WorkerDeps, job: &Job, worker: usize) {
     }
     async move {
     let pool = &w.db.pool;
-    match handle_job(w, job).await {
+    let started = Instant::now();
+    let result = handle_job(w, job).await;
+    let elapsed = started.elapsed();
+    let outcome = match result {
         Ok(label) => {
             tracing::info!(worker, job = job.id, kind = %job.kind, %label, "job done");
             if let Err(e) = jobs::complete(pool, job.id).await {
                 tracing::error!(job = job.id, error = %e, "could not mark the job done");
             }
+            Outcome::Success
         }
         Err(e) if e.is_transient() => {
             let mut wait = retry_backoff_secs(job.attempts);
@@ -186,15 +197,27 @@ async fn run_one(w: &WorkerDeps, job: &Job, worker: usize) {
             }
             tracing::warn!(worker, job = job.id, kind = %job.kind, attempt = job.attempts, error = %e, retry_in_secs = wait, "job failed, will retry");
             match jobs::fail(pool, job.id, &e.to_string(), wait).await {
-                Ok(true) => tracing::error!(job = job.id, kind = %job.kind, "job gave up after its last attempt"),
-                Ok(false) => {}
-                Err(db) => tracing::error!(job = job.id, error = %db, "could not record the failure"),
+                Ok(true) => {
+                    tracing::error!(job = job.id, kind = %job.kind, "job gave up after its last attempt");
+                    Outcome::Dead
+                }
+                Ok(false) => Outcome::Retry,
+                Err(db) => {
+                    tracing::error!(job = job.id, error = %db, "could not record the failure");
+                    // the lease lapses and the job is claimed again
+                    Outcome::Retry
+                }
             }
         }
         Err(e) => {
             tracing::error!(worker, job = job.id, kind = %job.kind, error = %e, "job can never succeed; parked as dead");
             let _ = jobs::bury(pool, job.id, &e.to_string()).await;
+            Outcome::Dead
         }
+    };
+    // best effort: losing a sample must never affect the job
+    if let Err(e) = job_metrics::observe(pool, &job.kind, outcome, elapsed).await {
+        tracing::warn!(job = job.id, error = %e, "could not save job metrics");
     }
     }
     .instrument(span)
@@ -243,7 +266,7 @@ pub async fn run_periodic(w: Arc<WorkerDeps>, stop: CancellationToken) {
                 };
                 let tip = w.chain.latest_ledger().await.ok();
                 match collect_alerts(&w.db, &AlertInputs { relayer_balance_xlm: balance, min_relayer_xlm: w.min_relayer_xlm, latest_ledger: tip, now: Utc::now() }).await {
-                    Ok(msgs) => { w.alerts.send(&msgs, std::time::Instant::now()).await; }
+                    Ok(msgs) => { w.alerts.send(&msgs, Instant::now()).await; }
                     Err(e) => tracing::warn!(error = %e, "alert check failed"),
                 }
             }
@@ -289,7 +312,7 @@ async fn run_solvency_checks(
                 if let Some(msg) = alert_msg {
                     tracing::warn!(token = %token, severity = ?check.severity, "solvency alert: {}", msg);
                     if check.severity == crate::solvency::SolvencySeverity::Critical {
-                        alerts.send(&[Alert::new(&format!("solvency_{}", token), msg)], std::time::Instant::now()).await;
+                        alerts.send(&[Alert::new(&format!("solvency_{}", token), msg)], Instant::now()).await;
                     }
                 }
             }

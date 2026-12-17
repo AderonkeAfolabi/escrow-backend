@@ -10,6 +10,7 @@ pub mod bounties;
 pub mod disputes;
 pub mod github;
 pub mod intents;
+pub mod job_metrics;
 pub mod jobs;
 pub mod leader;
 pub mod models;

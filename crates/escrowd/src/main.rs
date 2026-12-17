@@ -16,7 +16,7 @@ mod runtime;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use escrow_core::config::Config;
+use escrow_core::config::{Config, LogFormat};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Parser)]
@@ -80,11 +80,11 @@ enum Cmd {
     Healthcheck,
 }
 
-fn init_logging(to_stderr: bool) {
+fn init_logging(format: LogFormat, to_stderr: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .or_else(|_| tracing_subscriber::EnvFilter::try_new(std::env::var("LOG_LEVEL").unwrap_or_else(|_| "info".into())))
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let json_logs = std::env::var("LOG_FORMAT").is_ok_and(|f| f == "json");
+    let json_logs = format == LogFormat::Json;
     if to_stderr {
         let b = tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_writer(std::io::stderr);
         if json_logs { b.json().init() } else { b.init() }
@@ -119,9 +119,9 @@ async fn main() -> Result<()> {
     if matches!(cli.cmd, Cmd::Healthcheck) {
         return healthcheck();
     }
-    init_logging(matches!(cli.cmd, Cmd::Doctor { json: true } | Cmd::Config { json: true }));
     // fail fast with every problem listed, before touching the network
     let cfg = Config::from_env().map_err(|e| anyhow::anyhow!("{e}"))?;
+    init_logging(cfg.log_format, matches!(cli.cmd, Cmd::Doctor { json: true } | Cmd::Config { json: true }));
 
     // Log configuration warnings at startup
     for warning in &cfg.warnings {

@@ -69,6 +69,22 @@ UPDATE jobs SET status = 'queued', attempts = 0, run_at = now(), locked_until = 
 ```
 Card refreshes and "Paid" announcements are idempotent, so re-queueing them is always safe.
 
+To alert per kind from Prometheus, use the `skillescrow_dead_jobs` gauge on `/metrics`. It also counts jobs whose lease expired with no attempts left, and clears once the dead rows are dealt with.
+
+```yaml
+groups:
+  - name: skillescrow-jobs
+    rules:
+      - alert: SkillEscrowDeadJobs
+        # max, not sum: every API instance reports the same database totals
+        expr: max by (kind) (skillescrow_dead_jobs) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} dead {{ $labels.kind }} job(s)"
+```
+
 ### A bounty card is missing or stale
 
 Its job may be dead or waiting for GitHub. Enqueue a refresh:
