@@ -190,6 +190,24 @@ pub fn parse_config(v: &ScVal) -> Result<ContractConfig, ChainError> {
     })
 }
 
+pub fn parse_token_totals(v: &ScVal) -> Result<crate::types::TokenTotals, ChainError> {
+    let f = scval::Fields::of(v)?;
+    Ok(crate::types::TokenTotals {
+        funded: f.i128("funded")?,
+        released_net: f.i128("released_net")?,
+        fees: f.i128("fees")?,
+        refunded: f.i128("refunded")?,
+    })
+}
+
+pub fn parse_token_info(v: &ScVal) -> Result<crate::types::TokenInfo, ChainError> {
+    let f = scval::Fields::of(v)?;
+    Ok(crate::types::TokenInfo {
+        token: f.address("token")?,
+        limit: f.i128("limit")?,
+    })
+}
+
 #[async_trait]
 impl ChainReader for SorobanChain {
     async fn get_bounty(&self, id: u64) -> Result<ChainBounty, ChainError> {
@@ -203,6 +221,19 @@ impl ChainReader for SorobanChain {
     async fn latest_ledger(&self) -> Result<u32, ChainError> {
         let w: LatestLedgerWire = self.rpc.call("getLatestLedger", json!({}), Some(RetryPolicy::DEFAULT_READ)).await?;
         Ok(w.sequence)
+    }
+
+    async fn get_totals(&self, token: &str) -> Result<crate::types::TokenTotals, ChainError> {
+        parse_token_totals(&self.read("get_totals", vec![scval::address(token)?]).await?)
+    }
+
+    async fn get_token(&self, token: &str) -> Result<crate::types::TokenInfo, ChainError> {
+        parse_token_info(&self.read("get_token", vec![scval::address(token)?]).await?)
+    }
+
+    async fn get_oldest_ledger(&self) -> Result<u32, ChainError> {
+        let w: crate::rpc::HealthWire = self.rpc.call("getHealth", json!({}), Some(crate::rpc::RetryPolicy::DEFAULT_READ)).await?;
+        Ok(w.oldest_ledger)
     }
 }
 

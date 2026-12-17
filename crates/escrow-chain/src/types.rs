@@ -1,6 +1,22 @@
 use escrow_core::BountyStatus;
 use serde::Serialize;
 
+/// Per-token accounting totals from the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenTotals {
+    pub funded: i128,
+    pub released_net: i128,
+    pub fees: i128,
+    pub refunded: i128,
+}
+
+/// Per-token info: limits and balance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TokenInfo {
+    pub token: String,
+    pub limit: i128,
+}
+
 /// The contract's `Bounty`, as read from the chain. Money decisions use this, never the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainBounty {

@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use escrow_chain::{
-    BuiltTx, ChainBounty, ChainError, ChainReader, ContractConfig, EventSource, EventsPage, FundParams, RawEvent, TxBuilder,
+    BuiltTx, ChainBounty, ChainError, ChainReader, ContractConfig, EventSource, EventsPage, FundParams, RawEvent, TokenInfo,
+    TokenTotals, TxBuilder,
 };
 use escrow_core::BountyStatus;
 use std::{collections::HashMap, sync::Mutex};
@@ -61,6 +62,20 @@ impl ChainReader for FakeChain {
     }
     async fn latest_ledger(&self) -> Result<u32, ChainError> {
         Ok(*self.ledger.lock().unwrap())
+    }
+    async fn get_totals(&self, _token: &str) -> Result<TokenTotals, ChainError> {
+        Ok(TokenTotals {
+            funded: 1_000_000_000,
+            released_net: 500_000_000,
+            fees: 10_000_000,
+            refunded: 100_000_000,
+        })
+    }
+    async fn get_token(&self, token: &str) -> Result<TokenInfo, ChainError> {
+        Ok(TokenInfo { token: token.into(), limit: 10_000_000_000 })
+    }
+    async fn get_oldest_ledger(&self) -> Result<u32, ChainError> {
+        Ok(1000)
     }
 }
 

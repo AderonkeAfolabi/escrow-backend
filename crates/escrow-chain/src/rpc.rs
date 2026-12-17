@@ -80,6 +80,16 @@ pub struct LatestLedgerWire {
 }
 
 #[derive(Deserialize)]
+pub struct HealthWire {
+    #[serde(rename = "protocolVersion")]
+    pub protocol_version: u32,
+    #[serde(rename = "oldestLedger")]
+    pub oldest_ledger: u32,
+    #[serde(rename = "latestLedger")]
+    pub latest_ledger: u32,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventsWire {
     #[serde(default)]
