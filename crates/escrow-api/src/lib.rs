@@ -103,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         .route("/tx/submit", post(funding::submit))
         .route("/bounties/{id}/release/build", post(funding::build_release))
         .route("/bounties/{id}/refund/build", post(funding::build_refund))
+        .route("/bounties/{id}/top-up/build", post(funding::build_top_up))
         .route("/admin/disputes", get(admin::list_disputes))
         .route("/admin/disputes/{id}/open-onchain", post(admin::open_onchain))
         .route("/admin/disputes/{id}/resolve/build", post(admin::resolve_build))

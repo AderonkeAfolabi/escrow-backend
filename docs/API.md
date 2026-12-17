@@ -79,14 +79,15 @@ Only the GitHub user who typed `/bounty` may build through the link (`403 not_re
 
 `contractError` is one of the variants in `crates/escrow-core/src/contract_errors.rs`; `message` is safe to show to people. Other refusals keep `code: "submit_rejected"`. After submission the indexer sees the `funded` event, creates the bounty, and the card appears on the issue.
 
-## Releasing and refunding as the maintainer
+## Releasing, refunding and topping up as the maintainer
 
 ```
 POST /bounties/{id}/release/build   →  { xdr, validUntil, winner }   only for a merged PR whose payout is AWAITING_MAINTAINER
 POST /bounties/{id}/refund/build    →  { xdr, validUntil }           the contract enforces deadline + 72 h grace
+POST /bounties/{id}/top-up/build    { amount }  →  { xdr, validUntil }   amount in base units; bounty must be open
 ```
 
-Both require your linked wallet to be the bounty's maintainer, and both re-read the bounty from the chain first (`409 not_open` if it is no longer open). Every build also returns `validUntil` (RFC 3339, from the transaction's own time bound): a wallet has about ten minutes to sign, and an expired XDR must be rebuilt rather than signed.
+All three require your linked wallet to be the bounty's maintainer, and all re-read the bounty from the chain first (`409 not_open` if it is no longer open). Every build also returns `validUntil` (RFC 3339, from the transaction's own time bound): a wallet has about ten minutes to sign, and an expired XDR must be rebuilt rather than signed.
 
 ## Admin (the arbiter)
 
