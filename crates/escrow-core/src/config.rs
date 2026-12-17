@@ -3,10 +3,18 @@
 //! Variable names match the TypeScript API, so an existing `.env` keeps working.
 
 use regex::Regex;
-use std::{collections::HashMap, fmt, str::FromStr};
+use std::{collections::HashMap, fmt, ops::RangeInclusive, str::FromStr};
 
 /// Duration of a worker job lease in seconds; AI request timeouts must stay below this.
 pub const JOB_LEASE_SECS: u64 = 180;
+
+/// At this limit the recommended pool is 69 connections, inside Postgres's default `max_connections` of 100.
+pub const MAX_WORKER_CONCURRENCY: usize = 32;
+pub const MAX_INDEXER_INTERVAL_SECS: u64 = 3600;
+/// Just under the Stellar RPC default history retention (120,960 ledgers, about 7 days): starting at
+/// exactly the window's edge would already be out of range by the time the request arrives.
+pub const MAX_INDEXER_LOOKBACK_LEDGERS: u32 = 120_000;
+pub const MAX_REVIEW_DEBOUNCE_SECS: u64 = 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
@@ -179,6 +187,15 @@ impl<'a> Reader<'a> {
                 default
             }),
         }
+    }
+    /// Like [`Self::number`], but the value must fall inside `range`.
+    fn number_in<T: FromStr + PartialOrd + fmt::Display + Copy>(&mut self, k: &str, default: T, range: RangeInclusive<T>) -> T {
+        let v = self.number(k, default);
+        if range.contains(&v) {
+            return v;
+        }
+        self.errors.push(format!("{k}: must be between {} and {}", range.start(), range.end()));
+        default
     }
     /// Like [`Self::number`], but an unset variable stays `None` instead of taking a default.
     fn optional_number<T: FromStr>(&mut self, k: &str) -> Option<T> {
@@ -442,7 +459,7 @@ impl Config {
 
         // Issue #204: Warn about DB_MAX_CONNECTIONS too small for worker concurrency
         let db_max_connections = r.number("DB_MAX_CONNECTIONS", 10u32);
-        let worker_concurrency = r.number("WORKER_CONCURRENCY", 4usize);
+        let worker_concurrency = r.number_in("WORKER_CONCURRENCY", 4usize, 1..=MAX_WORKER_CONCURRENCY);
 
         // Calculate recommended minimum: API (2) + indexer (1) + relayer (1) + periodic (1) + workers (concurrency * 2 for transaction + GitHub calls)
         let recommended_min_connections = 5 + (worker_concurrency * 2);
@@ -522,9 +539,9 @@ impl Config {
             max_days,
             stellar_rpc_timeout_secs,
             relayer_confirm_wait_secs,
-            indexer_interval_secs: r.number("INDEXER_INTERVAL_SECS", 5u64),
-            indexer_lookback_ledgers: r.number("INDEXER_LOOKBACK_LEDGERS", 1000u32),
-            review_debounce_secs: r.number("REVIEW_DEBOUNCE_SECS", 300u64),
+            indexer_interval_secs: r.number_in("INDEXER_INTERVAL_SECS", 5u64, 1..=MAX_INDEXER_INTERVAL_SECS),
+            indexer_lookback_ledgers: r.number_in("INDEXER_LOOKBACK_LEDGERS", 1000u32, 0..=MAX_INDEXER_LOOKBACK_LEDGERS),
+            review_debounce_secs: r.number_in("REVIEW_DEBOUNCE_SECS", 300u64, 0..=MAX_REVIEW_DEBOUNCE_SECS),
             trust_proxy: matches!(r.raw("TRUST_PROXY"), Some("1" | "true")),
             trust_proxy_hops: {
                 let hops = r.number("TRUST_PROXY_HOPS", 1usize);
@@ -733,6 +750,31 @@ mod tests {
         assert_eq!(Config::from_map(&base()).unwrap().ai_timeout_secs, 120);
         assert_eq!(Config::from_map(&with(&[("AI_TIMEOUT_SECS", "45")])).unwrap().ai_timeout_secs, 45);
         assert_eq!(Config::from_map(&with(&[("AI_TIMEOUT_SECS", "179")])).unwrap().ai_timeout_secs, 179);
+    }
+
+    #[test]
+    fn bounded_settings_accept_their_limits_and_reject_beyond() {
+        for (key, min, max) in [
+            ("WORKER_CONCURRENCY", 1, MAX_WORKER_CONCURRENCY as u64),
+            ("INDEXER_INTERVAL_SECS", 1, MAX_INDEXER_INTERVAL_SECS),
+            ("INDEXER_LOOKBACK_LEDGERS", 0, u64::from(MAX_INDEXER_LOOKBACK_LEDGERS)),
+            ("REVIEW_DEBOUNCE_SECS", 0, MAX_REVIEW_DEBOUNCE_SECS),
+        ] {
+            for ok in [min, max] {
+                assert!(Config::from_map(&with(&[(key, &ok.to_string())])).is_ok(), "{key}={ok}");
+            }
+            let too_low = min.checked_sub(1).map(|v| v.to_string());
+            for bad in too_low.into_iter().chain([(max + 1).to_string(), u64::MAX.to_string()]) {
+                let e = Config::from_map(&with(&[(key, &bad)])).unwrap_err().to_string();
+                assert!(e.contains(key), "{key}={bad}: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn concurrency_above_the_pool_warns() {
+        let c = Config::from_map(&with(&[("DB_MAX_CONNECTIONS", "4"), ("WORKER_CONCURRENCY", "8")])).unwrap();
+        assert!(c.warnings.iter().any(|w| w.contains("DB_MAX_CONNECTIONS: 4")), "{:?}", c.warnings);
     }
 
     #[test]

@@ -43,7 +43,7 @@ pub async fn worker(rt: &Runtime, stop: CancellationToken) -> Result<()> {
     }
 
     let mut tasks = tokio::task::JoinSet::new();
-    let interval = Duration::from_secs(rt.cfg.indexer_interval_secs.max(1));
+    let interval = Duration::from_secs(rt.cfg.indexer_interval_secs);
     tasks.spawn(indexer::run(rt.indexer_deps(None), stop.clone(), interval));
 
     match &rt.relayer {

@@ -41,8 +41,8 @@ Secrets never appear in logs or `Debug` output.
 | `TOKEN_MIN_AMOUNT`, `TOKEN_MAX_AMOUNT` | `1`, `500` | Per-bounty limits **in whole tokens**, enforced when parsing `/bounty`. The contract enforces its own (authoritative) limits too. |
 | `MIN_DAYS`, `MAX_DAYS` | `1`, `90` | Allowed bounty duration. |
 | `INDEXER_START_LEDGER` | none | Where a brand-new database starts reading events. Best: the contract's deployment ledger. Must be a whole number (a ledger sequence, `0`–`4294967295`); anything else, such as `12o45`, is a start-up error rather than being ignored. |
-| `INDEXER_LOOKBACK_LEDGERS` | `1000` | If no start ledger: begin this many ledgers behind the tip. |
-| `INDEXER_INTERVAL_SECS` | `5` | Poll interval. |
+| `INDEXER_LOOKBACK_LEDGERS` | `1000` | If no start ledger: begin this many ledgers behind the tip. `0`–`120000`: just under the Stellar RPC default retention of 120,960 ledgers (about 7 days). Your provider may keep less. |
+| `INDEXER_INTERVAL_SECS` | `5` | Poll interval, `1`–`3600` seconds. |
 | `EXPLORER_TX_URL_TEMPLATE` | by network | Must contain `{hash}`. Used in "Paid …" comments. |
 
 ## GitHub App (all five, or none)
@@ -77,13 +77,13 @@ Needs the GitHub App **and** a key; otherwise reviews are off. It never affects 
 | `AI_PRICE_OUTPUT_PER_MTOK` | `15.0` | Cost in USD per million output tokens. Used to compute spend per review and enforce budgets. |
 | `AI_DAILY_BUDGET_USD` | none | Optional daily spend limit in USD. When reached, reviews are skipped for the rest of the day and a comment is posted once per PR. |
 | `AI_MONTHLY_BUDGET_USD` | none | Optional monthly spend limit in USD. Tracked alongside daily limit. |
-| `REVIEW_DEBOUNCE_SECS` | `300` | Quiet period after a push before reviewing, so a burst costs one review. |
+| `REVIEW_DEBOUNCE_SECS` | `300` | Quiet period after a push before reviewing, so a burst costs one review. `0`–`3600` seconds. |
 
 ## Worker
 
 | Variable | Default | Notes |
 |---|---|---|
-| `WORKER_CONCURRENCY` | `4` | Jobs processed in parallel. **Important:** Ensure `DB_MAX_CONNECTIONS` is set to at least `5 + (WORKER_CONCURRENCY × 2)` to prevent connection pool starvation. Each worker may hold database connections during long-running operations (e.g., GitHub API calls). |
+| `WORKER_CONCURRENCY` | `4` | Jobs processed in parallel, `1`–`32`. Idle workers wake on a Postgres notification (one extra connection per worker process, outside the pool; a transaction-mode pooler does not deliver it, so jobs then wait for the 500 ms poll). **Important:** Ensure `DB_MAX_CONNECTIONS` is set to at least `5 + (WORKER_CONCURRENCY × 2)` to prevent connection pool starvation. Each worker may hold database connections during long-running operations (e.g., GitHub API calls). |
 
 ## Mainnet differences, in one place
 

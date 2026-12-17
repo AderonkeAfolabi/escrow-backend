@@ -6,9 +6,25 @@
 
 use crate::models::Job;
 use chrono::{DateTime, Utc};
-use sqlx::PgExecutor;
+use sqlx::{
+    PgExecutor, PgPool,
+    postgres::{PgListener, PgPoolOptions},
+};
 
 const COLS: &str = "id, kind, payload, status, run_at, attempts, max_attempts, dedupe_key, last_error";
+
+/// Postgres channel that wakes idle workers. Delivered only if the enqueuing transaction commits.
+const CHANNEL: &str = "escrow_jobs";
+
+/// Subscribes to enqueue notifications on a connection of its own, so listening never takes a slot
+/// that claims and handlers need from the main pool.
+pub async fn listen(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
+    let own =
+        PgPoolOptions::new().max_connections(1).max_lifetime(None).idle_timeout(None).connect_lazy_with((*pool.connect_options()).clone());
+    let mut listener = PgListener::connect_with(&own).await?;
+    listener.listen(CHANNEL).await?;
+    Ok(listener)
+}
 
 /// Adds a job. With a `dedupe_key`, a still-queued job with that key makes this a no-op (returns `false`).
 pub async fn enqueue<'e>(
@@ -19,15 +35,20 @@ pub async fn enqueue<'e>(
     max_attempts: i32,
     dedupe_key: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
+    // one statement, so it stays atomic on a bare pool; a deduplicated insert returns no row and notifies nobody
     sqlx::query(
-        "INSERT INTO jobs (kind, payload, run_at, max_attempts, dedupe_key) VALUES ($1,$2,$3,$4,$5)
-         ON CONFLICT (dedupe_key) WHERE status = 'queued' AND dedupe_key IS NOT NULL DO NOTHING",
+        "WITH added AS (
+           INSERT INTO jobs (kind, payload, run_at, max_attempts, dedupe_key) VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (dedupe_key) WHERE status = 'queued' AND dedupe_key IS NOT NULL DO NOTHING
+           RETURNING 1)
+         SELECT pg_notify($6, '') FROM added",
     )
     .bind(kind)
     .bind(payload)
     .bind(run_at)
     .bind(max_attempts)
     .bind(dedupe_key)
+    .bind(CHANNEL)
     .execute(ex)
     .await
     .map(|r| r.rows_affected() == 1)
@@ -44,15 +65,19 @@ pub async fn enqueue_debounced<'e>(
     dedupe_key: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO jobs (kind, payload, run_at, max_attempts, dedupe_key) VALUES ($1,$2,$3,$4,$5)
-         ON CONFLICT (dedupe_key) WHERE status = 'queued' AND dedupe_key IS NOT NULL
-         DO UPDATE SET run_at = EXCLUDED.run_at, payload = EXCLUDED.payload, updated_at = now()",
+        "WITH added AS (
+           INSERT INTO jobs (kind, payload, run_at, max_attempts, dedupe_key) VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (dedupe_key) WHERE status = 'queued' AND dedupe_key IS NOT NULL
+           DO UPDATE SET run_at = EXCLUDED.run_at, payload = EXCLUDED.payload, updated_at = now()
+           RETURNING 1)
+         SELECT pg_notify($6, '') FROM added",
     )
     .bind(kind)
     .bind(payload)
     .bind(run_at)
     .bind(max_attempts)
     .bind(dedupe_key)
+    .bind(CHANNEL)
     .execute(ex)
     .await
     .map(|_| ())

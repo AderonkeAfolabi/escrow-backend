@@ -1,7 +1,10 @@
 //! Prometheus text metrics: in-process counters for what this API handled, plus gauges read from the database.
 
-use escrow_db::Db;
+use escrow_chain::rpc::{LATENCY_BUCKETS_MS, SERIES_ERROR, SERIES_SUCCESS, SERIES_SUM_MICROS, bucket_series};
+use escrow_db::{Db, rpc_metrics};
+use escrow_engine::ops::flush_rpc_metrics;
 use std::{
+    collections::{BTreeMap, HashMap},
     fmt::Write,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
@@ -109,14 +112,75 @@ impl Metrics {
         if audit_ok >= 0 {
             gauge("skillescrow_audit_chain_ok", "Whether the audit chain verification passed (1=ok, 0=failed, -1=never_run)", vec![(String::new(), audit_ok)]);
         }
+        // save this process's own counts first, so the totals read below include them
+        let rpc = match flush_rpc_metrics(db).await {
+            Ok(()) => rpc_metrics::all(&db.pool).await,
+            Err(e) => Err(e),
+        };
+        let rpc = rpc.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, query = "rpc_metrics", "metrics database query failed");
+            db_ok = false;
+            Vec::new()
+        });
+
         gauge("skillescrow_metrics_db_up", "Whether the metrics database queries succeeded", vec![(String::new(), i64::from(db_ok))]);
+        render_rpc(&mut out, &rpc);
         out
+    }
+}
+
+/// The call counter and latency histogram, in Prometheus text format. Linear in the number of rows.
+fn render_rpc(out: &mut String, rows: &[rpc_metrics::Row]) {
+    const CALLS: &str = "skillescrow_rpc_calls_total";
+    const DURATION: &str = "skillescrow_rpc_call_duration_seconds";
+    let mut methods: BTreeMap<&str, HashMap<&str, i64>> = BTreeMap::new();
+    for (method, series, value) in rows {
+        methods.entry(method).or_default().insert(series, *value);
+    }
+    let get = |m: &HashMap<&str, i64>, series: &str| m.get(series).copied().unwrap_or(0);
+
+    let _ = writeln!(out, "# HELP {CALLS} Soroban RPC attempts by method and outcome\n# TYPE {CALLS} counter");
+    for (method, m) in &methods {
+        for outcome in [SERIES_SUCCESS, SERIES_ERROR] {
+            let _ = writeln!(out, "{CALLS}{{method=\"{method}\",outcome=\"{outcome}\"}} {}", get(m, outcome));
+        }
+    }
+    let _ = writeln!(out, "# HELP {DURATION} Soroban RPC attempt latency\n# TYPE {DURATION} histogram");
+    for (method, m) in &methods {
+        let count = get(m, SERIES_SUCCESS) + get(m, SERIES_ERROR);
+        let mut cumulative = 0;
+        for upper_ms in LATENCY_BUCKETS_MS {
+            cumulative += get(m, &bucket_series(upper_ms));
+            let _ = writeln!(out, "{DURATION}_bucket{{method=\"{method}\",le=\"{}\"}} {cumulative}", upper_ms as f64 / 1000.0);
+        }
+        let _ = writeln!(out, "{DURATION}_bucket{{method=\"{method}\",le=\"+Inf\"}} {count}");
+        let _ = writeln!(out, "{DURATION}_sum{{method=\"{method}\"}} {}", get(m, SERIES_SUM_MICROS) as f64 / 1e6);
+        let _ = writeln!(out, "{DURATION}_count{{method=\"{method}\"}} {count}");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rpc_series_render_as_a_cumulative_histogram() {
+        let row = |series: &str, v: i64| ("getEvents".to_string(), series.to_string(), v);
+        let mut out = String::new();
+        render_rpc(
+            &mut out,
+            &[row(SERIES_SUCCESS, 2), row(SERIES_ERROR, 1), row(SERIES_SUM_MICROS, 1_500_000), row("le_50", 1), row("le_250", 1)],
+        );
+        for line in [
+            "skillescrow_rpc_calls_total{method=\"getEvents\",outcome=\"error\"} 1",
+            "skillescrow_rpc_call_duration_seconds_bucket{method=\"getEvents\",le=\"0.05\"} 1",
+            "skillescrow_rpc_call_duration_seconds_bucket{method=\"getEvents\",le=\"30\"} 2",
+            "skillescrow_rpc_call_duration_seconds_bucket{method=\"getEvents\",le=\"+Inf\"} 3",
+            "skillescrow_rpc_call_duration_seconds_sum{method=\"getEvents\"} 1.5",
+        ] {
+            assert!(out.contains(line), "missing {line} in:\n{out}");
+        }
+    }
 
     #[tokio::test]
     async fn closed_pool_reports_the_database_as_down() {

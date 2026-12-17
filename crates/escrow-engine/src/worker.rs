@@ -8,7 +8,7 @@ use crate::{
     dispatch::{DispatchDeps, dispatch_webhook},
     error::EngineError,
     jobs as kinds,
-    ops::{AlertInputs, AlertSender, Alert, collect_alerts},
+    ops::{Alert, AlertInputs, AlertSender, collect_alerts, flush_rpc_metrics},
     ports::ReviewRunner,
     pulls::recover_missed_merges,
     sync::{
@@ -19,10 +19,15 @@ use chrono::{Duration as ChronoDuration, Utc};
 use escrow_chain::{ChainReader, ReleaseSigner};
 use escrow_db::{Db, Job, audit, jobs, sessions, webhooks};
 use std::{sync::Arc, time::Duration};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 const LEASE_SECS: i64 = 180;
+/// Pause before re-subscribing after the LISTEN connection fails; polling covers the gap.
+const LISTEN_RETRY: Duration = Duration::from_secs(5);
+/// How often this process's RPC call counts are added to the shared totals.
+const RPC_METRICS_EVERY: Duration = Duration::from_secs(15);
 /// How often open linked PRs are re-checked on GitHub for a merge whose webhook was missed.
 const MERGE_RECOVERY_EVERY: Duration = Duration::from_secs(10 * 60);
 /// PRs asked about per pass, so recovery never eats much of an installation's GitHub budget.
@@ -96,7 +101,27 @@ pub async fn handle_job(w: &WorkerDeps, job: &Job) -> Result<String, EngineError
     }
 }
 
-/// Claims and runs jobs until stopped. `concurrency` workers share the queue.
+/// Turns enqueue notifications into wake-ups for every idle worker.
+async fn forward_notifications(db: Db, wake: watch::Sender<()>, stop: CancellationToken) {
+    while !stop.is_cancelled() {
+        let listening = async {
+            let mut listener = jobs::listen(&db.pool).await?;
+            loop {
+                // also sent on (re)subscribe: anything enqueued while nobody listened is picked up now
+                wake.send_replace(());
+                listener.try_recv().await?;
+            }
+        };
+        let failed: Result<(), sqlx::Error> = tokio::select! { _ = stop.cancelled() => return, r = listening => r };
+        if let Err(e) = failed {
+            tracing::warn!(error = %e, "job notifications unavailable; polling until they return");
+        }
+        tokio::select! { _ = stop.cancelled() => return, _ = tokio::time::sleep(LISTEN_RETRY) => {} }
+    }
+}
+
+/// Claims and runs jobs until stopped. `concurrency` workers share the queue. An idle worker wakes on an
+/// enqueue notification, and polls every `poll` for delayed jobs, retries and missed notifications.
 pub async fn run_queue(w: Arc<WorkerDeps>, stop: CancellationToken, concurrency: usize, poll: Duration) {
     let mut kinds_to_run: Vec<&str> = vec![kinds::WEBHOOK, kinds::CARD_REFRESH, kinds::PAYOUT_ANNOUNCE, kinds::DISPUTE_COMMENT];
     if w.reviews.is_some() {
@@ -111,14 +136,18 @@ pub async fn run_queue(w: Arc<WorkerDeps>, stop: CancellationToken, concurrency:
         return;
     }
     let mut tasks = tokio::task::JoinSet::new();
-    for n in 0..concurrency.max(1) {
-        let (w, stop, kinds_to_run) = (w.clone(), stop.clone(), kinds_to_run.clone());
+    let (wake_tx, wake_rx) = watch::channel(());
+    tasks.spawn(forward_notifications(w.db.clone(), wake_tx, stop.clone()));
+    for n in 0..concurrency {
+        let (w, stop, kinds_to_run, mut wake) = (w.clone(), stop.clone(), kinds_to_run.clone(), wake_rx.clone());
         tasks.spawn(async move {
             while !stop.is_cancelled() {
+                // marked before claiming, so a job enqueued during the claim still wakes this worker
+                wake.mark_unchanged();
                 match jobs::claim(&w.db.pool, &kinds_to_run, LEASE_SECS).await {
                     Ok(Some(job)) => run_one(&w, &job, n).await,
                     Ok(None) => {
-                        tokio::select! { _ = stop.cancelled() => break, _ = tokio::time::sleep(poll) => {} }
+                        tokio::select! { _ = stop.cancelled() => break, Ok(()) = wake.changed() => {}, _ = tokio::time::sleep(poll) => {} }
                     }
                     Err(e) => {
                         tracing::error!(error = %e, "could not claim a job");
@@ -179,11 +208,13 @@ pub async fn run_periodic(w: Arc<WorkerDeps>, stop: CancellationToken) {
     let mut merges = tokio::time::interval(MERGE_RECOVERY_EVERY);
     let mut housekeeping = tokio::time::interval(Duration::from_secs(6 * 3600));
     let mut solvency = tokio::time::interval(Duration::from_secs(3600));
+    let mut rpc_metrics = tokio::time::interval(RPC_METRICS_EVERY);
     // where the merge recovery walk continues: each pass checks the next batch, wrapping around at the end
     let mut merges_after: Option<i64> = None;
     loop {
         tokio::select! {
             _ = stop.cancelled() => break,
+            _ = rpc_metrics.tick() => flush_rpc_metrics_logged(&w.db).await,
             _ = merges.tick(), if w.github_configured => {
                 match recover_missed_merges(&w.dispatch.pulls, w.sync.gh.as_ref(), merges_after, MERGE_RECOVERY_BATCH).await {
                     Ok(sweep) => {
@@ -233,7 +264,13 @@ pub async fn run_periodic(w: Arc<WorkerDeps>, stop: CancellationToken) {
                 }
             }
         }
-        Err(e) => Err(format!("verification error: {}", e)),
+    }
+    flush_rpc_metrics_logged(&w.db).await;
+}
+
+async fn flush_rpc_metrics_logged(db: &Db) {
+    if let Err(e) = flush_rpc_metrics(db).await {
+        tracing::warn!(error = %e, "could not save RPC metrics; they are kept for the next attempt");
     }
 }
 
