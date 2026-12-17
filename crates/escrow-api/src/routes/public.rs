@@ -23,6 +23,11 @@ use std::sync::Once;
 
 static METRICS_PUBLIC_WARN: Once = Once::new();
 
+// Both responses are public data, the same for every visitor. Detail is shorter
+// because the web app polls it while a transaction confirms.
+const LIST_CACHE_CONTROL: &str = "public, max-age=10, stale-while-revalidate=30";
+const DETAIL_CACHE_CONTROL: &str = "public, max-age=5";
+
 pub async fn health(State(s): State<AppState>) -> Response {
     let h = health_report(&s.db, s.chain.as_ref(), s.cfg.check_indexer_lag).await;
     (
@@ -190,7 +195,7 @@ pub struct Page {
 pub async fn list_bounties(
     State(s): State<AppState>,
     q: Result<Query<ListQuery>, axum::extract::rejection::QueryRejection>,
-) -> ApiResult<Json<Page>> {
+) -> ApiResult<Response> {
     let Query(q) = q.map_err(|_| ApiError::bad_request("invalid query"))?;
     let bad = || ApiError::bad_request("invalid query");
 
@@ -244,10 +249,12 @@ pub async fn list_bounties(
         None
     };
 
-    Ok(Json(Page {
+    let page = Page {
         items: rows,
         next_cursor,
-    }))
+    };
+
+    Ok(([(header::CACHE_CONTROL, LIST_CACHE_CONTROL)], Json(page)).into_response())
 }
 
 #[derive(Serialize, Clone)]
@@ -367,14 +374,14 @@ pub async fn detail_of(s: &AppState, id: i64) -> ApiResult<Option<Detail>> {
     Ok(details.get(&id).cloned().flatten())
 }
 
-pub async fn get_bounty(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Detail>> {
+pub async fn get_bounty(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
     if !digits(&id, 18) {
         return Err(ApiError::not_found("bounty"));
     }
 
     detail_of(&s, id.parse().map_err(|_| ApiError::not_found("bounty"))?)
         .await?
-        .map(Json)
+        .map(|d| ([(header::CACHE_CONTROL, DETAIL_CACHE_CONTROL)], Json(d)).into_response())
         .ok_or_else(|| ApiError::not_found("bounty"))
 }
 
